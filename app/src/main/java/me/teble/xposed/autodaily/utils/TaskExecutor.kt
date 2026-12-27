@@ -136,6 +136,7 @@ object TaskExecutor {
                 if (System.currentTimeMillis() - executeTime > 20 * 60 * 1000) {
                     // 关闭运行时间超过20分钟的任务
                     threadPool.shutdownNow()
+                    break
                 }
             }
         } finally {
@@ -158,7 +159,8 @@ object TaskExecutor {
             return
         }
         runAsync {
-            TimeUtil.init()
+            // 先用上次持久化的 cnTimeDiff 启动，不让 NTP 网络阻塞调度器启动
+            TimeUtil.initCached()
             CronUtil.setMatchSecond(true)
             scheduler.setTimeZone(TimeZone.getTimeZone("GMT+8"))
             try {
@@ -185,6 +187,8 @@ object TaskExecutor {
             // 若协议请求无响应则提醒用户重启 QQ，避免 00:00 签到任务整晚失败
             MsfProbe.schedule()
             LogUtil.d("任务调度器存在任务：${scheduler.taskTable.ids}")
+            // NTP 校时放后台线程：TimeUtil.init 网络请求最坏要等数秒，不能挡在 CronUtil.start() 之前
+            thread(name = "xa-ntp-sync") { TimeUtil.init() }
         }
     }
 }

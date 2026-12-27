@@ -59,13 +59,14 @@ open class SendMessageManager : BaseSendMessage(
         return ret as Parcelable
     }
 
-    override fun sendTextMessage(uin: String, msg: String, isGroup: Boolean) {
+    override fun sendTextMessage(uin: String, msg: String, isGroup: Boolean): Boolean {
         sendMessage(
             QApplicationUtil.appInterface,
             QApplicationUtil.application,
             createSessionInfo(uin, isGroup),
             msg
         )
+        return true
     }
 
     private fun sendMessage(

@@ -14,7 +14,7 @@
 #define STRING(x) __STRING(x)
 
 #ifndef MODULE_SIGNATURE
-#define MODULE_SIGNATURE FF9FF61037FF85BEDDBA5C98A3CB7600
+#define MODULE_SIGNATURE 9079A57C08651EE56CBDDE1239F64DC1
 #endif
 
 bool string2int(const std::string &str, int &value) {

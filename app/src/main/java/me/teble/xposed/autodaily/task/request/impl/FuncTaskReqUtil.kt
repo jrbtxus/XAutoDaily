@@ -71,13 +71,25 @@ object FuncTaskReqUtil : ITaskReqUtil {
                 val uin = paramMap["uin"]!!
                 val data = paramMap["msg"]!!
                 manager = sendMessageManager
-                sendMessageManager.sendTextMessage(uin, data, false)
+                if (!sendMessageManager.isInit) {
+                    return TaskResponse(null, "功能版本不适配，详情请看日志", 201)
+                }
+                if (!sendMessageManager.sendTextMessage(uin, data, false)) {
+                    message = "执行失败"
+                    resultCode = -1
+                }
             }
             url.startsWith("xa://SendMessageManager/sendMessage/group") -> {
                 val uin = paramMap["uin"]!!
                 val data = paramMap["msg"]!!
                 manager = sendMessageManager
-                sendMessageManager.sendTextMessage(uin, data, true)
+                if (!sendMessageManager.isInit) {
+                    return TaskResponse(null, "功能版本不适配，详情请看日志", 201)
+                }
+                if (!sendMessageManager.sendTextMessage(uin, data, true)) {
+                    message = "执行失败"
+                    resultCode = -1
+                }
             }
             url.startsWith("xa://GroupSignInManager/signIn") -> {
                 val groupUin = paramMap["uin"]!!

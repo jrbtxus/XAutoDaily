@@ -256,13 +256,13 @@ object ConfigUtil {
             task.nextShouldExecTime ?: let {
                 val realCron = TaskUtil.getRealCron(task)
                 ///////////////////////////////////////////////////////////////////////////////////////
-                val currDate = Date(TimeUtil.cnTimeMillis() + 1)
+                val currDate = Date(TimeUtil.cnTimeMillis() / 1000 * 1000 + 1000)
                 val time = CronPatternUtil.nextDateAfter(
                     TimeZone.getTimeZone("GMT+8"),
                     CronPattern(realCron),
                     currDate,
                     true)!!
-                task.nextShouldExecTime = Date(time.time - TimeUtil.offsetTime).format()
+                task.nextShouldExecTime = Date(time.time + TimeUtil.offsetTime).format()
                 Date(time.time + TimeUtil.offsetTime).format()
             }
         lastExecTime ?: let {

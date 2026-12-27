@@ -18,6 +18,7 @@ import me.teble.xposed.autodaily.hook.function.impl.TicketManager
 import me.teble.xposed.autodaily.hook.function.impl.TroopManager
 import me.teble.xposed.autodaily.hook.function.impl.YunDongStepsManager
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
+import me.teble.xposed.autodaily.utils.LogUtil
 import net.bytebuddy.ByteBuddy
 import net.bytebuddy.android.AndroidClassLoadingStrategy
 import net.bytebuddy.implementation.MethodDelegation
@@ -43,7 +44,8 @@ object FunctionPool {
         QZIntimateSpaceManager::class.java,
     )
 
-    private val functionMap = HashMap<Class<out BaseFunction>, BaseFunction>().let {
+    private val functionMap by lazy {
+        val map = HashMap<Class<out BaseFunction>, BaseFunction>()
         val strategy = AndroidClassLoadingStrategy.Wrapping(
             hostContext.getDir(
                 "generated",
@@ -51,21 +53,25 @@ object FunctionPool {
             )
         )
         for (cls in functionArray) {
-            if (Modifier.toString(cls.modifiers).contains("final")) {
-                throw RuntimeException("修饰符错误")
+            try {
+                if (Modifier.toString(cls.modifiers).contains("final")) {
+                    throw RuntimeException("修饰符错误")
+                }
+                map[cls] = ByteBuddy()
+                    .subclass(cls)
+                    .method(
+                        ElementMatchers.not(ElementMatchers.isDeclaredBy(Any::class.java))
+                            .and(ElementMatchers.not(ElementMatchers.isOverriddenFrom(BaseFunction::class.java)))
+                    )
+                    .intercept(MethodDelegation.to(FunctionProxy()))
+                    .make()
+                    .load(cls.classLoader, strategy)
+                    .loaded.newInstance()
+            } catch (e: Throwable) {
+                LogUtil.e(e, "FunctionPool 创建 ${cls.name} 代理失败")
             }
-            it[cls] = ByteBuddy()
-                .subclass(cls)
-                .method(
-                    ElementMatchers.not(ElementMatchers.isDeclaredBy(Any::class.java))
-                        .and(ElementMatchers.not(ElementMatchers.isOverriddenFrom(BaseFunction::class.java)))
-                )
-                .intercept(MethodDelegation.to(FunctionProxy()))
-                .make()
-                .load(cls.classLoader, strategy)
-                .loaded.newInstance()
         }
-        it
+        map
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -84,10 +90,18 @@ object FunctionPool {
             if (function is NtSendMessageManager || function is SendMessageManager) {
                 return@forEach
             }
-            function.isInit
+            try {
+                function.isInit
+            } catch (e: Throwable) {
+                LogUtil.e(e, "preWarm ${function.TAG} 异常")
+            }
         }
         // 只预热当前 QQ 版本对应的发送消息管理器（不影响其它版本的功能）
-        sendMessageManager.isInit
+        try {
+            sendMessageManager.isInit
+        } catch (e: Throwable) {
+            LogUtil.e(e, "preWarm sendMessageManager 异常")
+        }
     }
 
     val favoriteManager by lazy { getFunction(FavoriteManager::class.java) }

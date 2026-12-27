@@ -6,6 +6,7 @@ import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.hook.utils.ToastUtil
 import me.teble.xposed.autodaily.task.cron.CronUtil
 import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
+import me.teble.xposed.autodaily.ui.ConfUnit
 
 /**
  * MSF 长连接探活。
@@ -60,6 +61,10 @@ object MsfProbe {
      * @return true 表示 MSF 长连接正常（收到了响应）；false 表示无响应或异常
      */
     fun probe(): Boolean {
+        if (!ConfUnit.globalEnable) {
+            LogUtil.i("MSF 探活跳过：总开关未启用")
+            return true
+        }
         val targetUin = runCatching { QApplicationUtil.currentUin }.getOrNull()
         if (targetUin == null || targetUin == 0L) {
             LogUtil.i("MSF 探活跳过：当前账号未就绪")
@@ -69,6 +74,9 @@ object MsfProbe {
         val favoriteManager = FunctionPool.favoriteManager
         if (!favoriteManager.isInit) {
             LogUtil.e(RuntimeException("FavoriteManager 初始化失败"), "MSF 探活无法执行")
+            runCatching {
+                XANotification.notify("MSF 探活无法执行：FavoriteManager 初始化失败")
+            }.onFailure { LogUtil.e(it, "MSF 探活失败提醒发送失败") }
             return false
         }
 

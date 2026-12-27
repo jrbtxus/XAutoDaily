@@ -10,9 +10,11 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Date
+import java.util.concurrent.Executors
 
 object TimeUtil {
 
+    @Volatile
     private var timeDiff: Long = 0
 
     private val diff: Long
@@ -20,12 +22,18 @@ object TimeUtil {
 
     private val cnZoneId by lazy { ZoneId.of("+8") }
 
-    private val defaultZoneOffset by lazy { OffsetDateTime.now().offset }
+    private val defaultZoneOffset get() = OffsetDateTime.now().offset
 
-    val offsetTime by lazy {
-        (ZonedDateTime.now(cnZoneId).offset.totalSeconds - ZonedDateTime.now(defaultZoneOffset).offset.totalSeconds) * 1000
+    val offsetTime: Long
+        get() = (ZonedDateTime.now(cnZoneId).offset.totalSeconds -
+                ZonedDateTime.now(defaultZoneOffset).offset.totalSeconds) * 1000L
+
+    /** 先用上次持久化的 cnTimeDiff 兜底，不必等网络；正式校时走 [init] */
+    fun initCached() {
+        timeDiff = xaConfig.getLong("cnTimeDiff", 0)
     }
 
+    @Synchronized
     fun init() {
         val networkTime = getNetworkTime()
         LogUtil.d("networkTime: $networkTime")
@@ -33,7 +41,7 @@ object TimeUtil {
             timeDiff = it - getCNTime()
             xaConfig.putLong("cnTimeDiff", timeDiff)
         } ?: run {
-            timeDiff = xaConfig.getLong("cnTimeDiff", 0)
+            if (timeDiff == 0L) timeDiff = xaConfig.getLong("cnTimeDiff", 0)
         }
     }
 
@@ -61,14 +69,28 @@ object TimeUtil {
 
     /** 依次尝试 NTP 服务器（腾讯优先），返回校正后的当前时间（epoch millis），全部失败返回 null */
     private fun getNetworkTime(): Long? {
-        for (host in NTP_SERVERS) {
-            val time = getNtpTime(host)
-            if (time != null) {
-                LogUtil.d("NTP 校时成功 -> $host")
-                return time
+        // 并发询问所有服务器，最多等 5 秒；串行 15 站最坏 15×3s 会拖死启动
+        val pool = Executors.newCachedThreadPool()
+        try {
+            val futures = NTP_SERVERS.map { host ->
+                pool.submit<Long?> {
+                    getNtpTime(host)?.also { LogUtil.d("NTP 校时成功 -> $host") }
+                }
             }
+            val deadline = System.currentTimeMillis() + 5000L
+            while (System.currentTimeMillis() < deadline) {
+                for (future in futures) {
+                    if (future.isDone) {
+                        val time = runCatching { future.get() }.getOrNull()
+                        if (time != null) return time
+                    }
+                }
+                Thread.sleep(50)
+            }
+            return null
+        } finally {
+            pool.shutdownNow()
         }
-        return null
     }
 
     /** 通过 SNTP 从指定服务器获取校正后的当前时间（epoch millis），失败返回 null */
@@ -85,8 +107,14 @@ object TimeUtil {
                 socket.send(DatagramPacket(request, request.size, address, 123))
 
                 val response = ByteArray(48)
-                socket.receive(DatagramPacket(response, response.size))
+                val packet = DatagramPacket(response, response.size)
+                socket.receive(packet)
                 val t3 = System.currentTimeMillis()
+
+                if (packet.length < 48 || !isValidNtpResponse(response, packet.length)) {
+                    LogUtil.d("NTP 校时失败 -> $host: 非法响应包")
+                    return null
+                }
 
                 // t1 = 服务器接收时间（字节 32），t2 = 服务器发送时间（字节 40）
                 val t1 = readNtpTimestamp(response, 32)
@@ -94,6 +122,10 @@ object TimeUtil {
 
                 // 时钟偏移 = ((t1 - t0) + (t2 - t3)) / 2
                 val offset = ((t1 - t0) + (t2 - t3)) / 2
+                if (cacheOf(offset) > 24L * 3600 * 1000) {
+                    LogUtil.d("NTP 校时失败 -> $host: 偏移过大 $offset")
+                    return null
+                }
                 // 校正后的当前时间
                 t3 + offset
             }
@@ -101,6 +133,28 @@ object TimeUtil {
             LogUtil.d("NTP 校时失败 -> $host: ${e.message}")
             null
         }
+    }
+
+    private fun cacheOf(v: Long): Long = if (v < 0) -v else v
+
+    /** 校验 NTP 响应头：包长、LI/VN/mode、stratum 与收发时间戳非零 */
+    private fun isValidNtpResponse(buffer: ByteArray, length: Int): Boolean {
+        if (length < 48) return false
+        val b0 = buffer[0].toInt() and 0xFF
+        val leap = b0 ushr 6
+        val version = (b0 ushr 3) and 0x7
+        val mode = b0 and 0x7
+        val stratum = buffer[1].toInt() and 0xFF
+        if (leap == 3) return false
+        if (version < 3) return false
+        if (mode != 4) return false
+        if (stratum == 0 || stratum > 15) return false
+        var receiveSec = 0L
+        for (i in 32 until 36) receiveSec = (receiveSec shl 8) or (buffer[i].toLong() and 0xFF)
+        var transmitSec = 0L
+        for (i in 40 until 44) transmitSec = (transmitSec shl 8) or (buffer[i].toLong() and 0xFF)
+        if (receiveSec == 0L || transmitSec == 0L) return false
+        return true
     }
 
     /** 读取 NTP 包中 8 字节时间戳（秒.分数），返回 epoch millis */
@@ -113,7 +167,9 @@ object TimeUtil {
                 ((buffer[offset + 5].toLong() and 0xFF) shl 16) or
                 ((buffer[offset + 6].toLong() and 0xFF) shl 8) or
                 (buffer[offset + 7].toLong() and 0xFF)
-        return (seconds - NTP_UNIX_OFFSET) * 1000 + fraction * 1000 / 0x100000000L
+        // NTP 32 位秒在 2036-02-07 回绕（最高位从 1 变 0）：按 era 展开
+        val secondsWithEra = if (seconds < 0x80000000L) seconds + (1L shl 32) else seconds
+        return (secondsWithEra - NTP_UNIX_OFFSET) * 1000 + fraction * 1000 / 0x100000000L
     }
 
     private fun getCNTime(): Long {

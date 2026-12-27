@@ -99,6 +99,10 @@ android {
         }
     }
 
+    // 本地专签密钥（app/xautodaily-signing.jks，由 app/signing.properties 指定，debug/release 同一 config）
+    // 证书 MD5 = 9079A57C...；与 verify.h 的 MODULE_SIGNATURE 默认值一致。
+    val moduleSignatureMd5 = "9079A57C08651EE56CBDDE1239F64DC1"
+
     buildFeatures {
         prefab = true
     }
@@ -112,7 +116,7 @@ android {
         val debug by getting {
             versionNameSuffix = ".$buildNum-debug"
             val debugFlags = arrayOf<String>(
-                "-DMODULE_SIGNATURE=FF9FF61037FF85BEDDBA5C98A3CB7600",
+                "-DMODULE_SIGNATURE=$moduleSignatureMd5",
                 "-DPKG_NAME=${namespace}",
 //                "-DTEST_SIGNATURE",
             )
@@ -147,7 +151,7 @@ android {
                         "-Oz",
                         "-DNDEBUG",
                         "-DPKG_NAME=${namespace}",
-                        "-DMODULE_SIGNATURE=FF9FF61037FF85BEDDBA5C98A3CB7600"
+                        "-DMODULE_SIGNATURE=$moduleSignatureMd5"
                     ).joinToString(" ")
                     arguments(
                         "-DCMAKE_BUILD_TYPE=Release",
