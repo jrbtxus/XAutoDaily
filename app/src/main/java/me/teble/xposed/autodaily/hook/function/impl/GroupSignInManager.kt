@@ -120,18 +120,15 @@ open class GroupSignInManager : BaseFunction(
     open fun syncSignIn(groupUin: String): Boolean {
         LogUtil.i("group signIn -> $groupUin")
         val seq = signIn(groupUin)
-        val startTime = System.currentTimeMillis()
-        while (System.currentTimeMillis() - startTime < 30_000) {
-            Thread.sleep(120)
-            val fromServiceMsg = troopClockInServlet.getReceiveAndRemove(seq) ?: continue
-            val toServiceMsg = fromServiceMsg.attributes[FromServiceMsg::class.java.simpleName] as ToServiceMsg
-            decodeResponse(toServiceMsg, fromServiceMsg)
-            val respBody = oidb_0xeb7.RspBody()
-            val parseOIDBPkg = OidbUtil.parseOIDBPkg(fromServiceMsg, fromServiceMsg.wupBuffer, respBody)
-            respBody.signInWriteRsp.ret.code
-            return parseOIDBPkg == 0
+        val fromServiceMsg = troopClockInServlet.waitReceive(seq, 30_000) ?: run {
+            LogUtil.i("执行群签到 $groupUin 超时")
+            throw TaskTimeoutException("执行群签到 $groupUin 超时")
         }
-        LogUtil.i("执行群签到 $groupUin 超时")
-        throw TaskTimeoutException("执行群签到 $groupUin 超时")
+        val toServiceMsg = fromServiceMsg.attributes[FromServiceMsg::class.java.simpleName] as ToServiceMsg
+        decodeResponse(toServiceMsg, fromServiceMsg)
+        val respBody = oidb_0xeb7.RspBody()
+        val parseOIDBPkg = OidbUtil.parseOIDBPkg(fromServiceMsg, fromServiceMsg.wupBuffer, respBody)
+        respBody.signInWriteRsp.ret.code
+        return parseOIDBPkg == 0
     }
 }
