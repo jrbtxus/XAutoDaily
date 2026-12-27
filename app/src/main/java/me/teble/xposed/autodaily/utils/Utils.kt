@@ -32,7 +32,7 @@ fun getAppVersionCode(context: Context, packageName: String): Long {
 fun getAppVersionName(context: Context, packageName: String): String {
     runCatching {
         val pi = context.packageManager.getPackageInfo(packageName, 0)
-        return pi.versionName
+        return pi.versionName ?: "unknown"
     }.onFailure { LogUtil.e(it) }
     return "unknown"
 }

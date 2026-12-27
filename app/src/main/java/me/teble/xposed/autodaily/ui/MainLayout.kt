@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION_ERROR")
+
 package me.teble.xposed.autodaily.ui
 
 import android.annotation.SuppressLint

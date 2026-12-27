@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION_ERROR")
+
 package me.teble.xposed.autodaily.ui.utils
 
 import androidx.compose.material.ripple.RippleAlpha

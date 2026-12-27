@@ -94,9 +94,8 @@ open class XaActivity : Activity(),
 
     private var mLifecycleRegistry: LifecycleRegistry = LifecycleRegistry(this)
 
-    override fun getLifecycle(): Lifecycle {
-        return mLifecycleRegistry
-    }
+    override val lifecycle: Lifecycle
+        get() = mLifecycleRegistry
 
     private fun handleLifecycleEvent(event: Lifecycle.Event) =
         mLifecycleRegistry.handleLifecycleEvent(event)
@@ -104,7 +103,8 @@ open class XaActivity : Activity(),
     //ViewModelStore Methods
     private val store = ViewModelStore()
 
-    override fun getViewModelStore() = store
+    override val viewModelStore: ViewModelStore
+        get() = store
 
     //SaveStateRegestry Methods
 
@@ -135,7 +135,8 @@ open class XaActivity : Activity(),
         mOnBackPressedDispatcher.onBackPressed()
     }
 
-    override fun getOnBackPressedDispatcher() = mOnBackPressedDispatcher
+    override val onBackPressedDispatcher: OnBackPressedDispatcher
+        get() = mOnBackPressedDispatcher
 
     private val mActivityResultRegistry = object : ActivityResultRegistry() {
         override fun <I, O> onLaunch(
@@ -212,7 +213,8 @@ open class XaActivity : Activity(),
         }
     }
 
-    override fun getActivityResultRegistry() = mActivityResultRegistry
+    override val activityResultRegistry: ActivityResultRegistry
+        get() = mActivityResultRegistry
 
     private val mNextLocalRequestCode = AtomicInteger()
 

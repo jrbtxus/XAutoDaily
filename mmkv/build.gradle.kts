@@ -5,13 +5,19 @@ plugins {
 }
 
 android {
-    compileSdk = 32
+    namespace = "com.tencent.mmkv"
+    compileSdk = 35
 
     defaultConfig {
         minSdk = 24
-        targetSdk = 31
+        targetSdk = 35
 
         buildConfigField("String", "FLAVOR", "\"StaticCpp\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
+        aidl = true
     }
 
     sourceSets {

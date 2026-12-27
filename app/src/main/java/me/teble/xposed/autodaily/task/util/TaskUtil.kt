@@ -321,6 +321,22 @@ object TaskUtil {
         return format(task.cron!!, null, env)
     }
 
+    /**
+     * 环境变量修改后按新的 cron（hour/minute 变量）重算下次执行时间。
+     * 从当前时刻起找下一次匹配：今天还没到的时刻当天生效，今天已经过去的时刻才顺延到明天。
+     */
+    fun recalcNextShouldExecTime(task: Task) {
+        if (task.cron == null || task.cron == "basic") return
+        val realCron = getRealCron(task)
+        val nextTime = CronPatternUtil.nextDateAfter(
+            TimeZone.getTimeZone("GMT+8"),
+            CronPattern(realCron),
+            Date(TimeUtil.cnTimeMillis() + 1),
+            true
+        ) ?: return
+        task.nextShouldExecTime = Date(nextTime.time + TimeUtil.offsetTime).format()
+    }
+
     private fun getConfEnv(taskId: String, key: String): String? {
         return accountConfig.getString("$taskId#$ENV_VARIABLE#$key")
     }

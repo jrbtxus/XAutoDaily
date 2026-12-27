@@ -11,7 +11,7 @@ import androidx.lifecycle.*
 import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
-import androidx.savedstate.ViewTreeSavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 
 @SuppressLint("ResourceType")
 class CustomDialog(context: Context) : Dialog(context, 5),
@@ -21,9 +21,8 @@ class CustomDialog(context: Context) : Dialog(context, 5),
     SavedStateRegistryOwner {
     private var lifecycleRegistry: LifecycleRegistry = LifecycleRegistry(this)
 
-    override fun getLifecycle(): Lifecycle {
-        return lifecycleRegistry
-    }
+    override val lifecycle: Lifecycle
+        get() = lifecycleRegistry
 
     override fun onStart() {
         super.onStart()
@@ -38,9 +37,9 @@ class CustomDialog(context: Context) : Dialog(context, 5),
 
     override fun setContentView(view: View) {
         super.setContentView(view)
-        ViewTreeLifecycleOwner.set(view, this)
-        ViewTreeViewModelStoreOwner.set(view, this)
-        ViewTreeSavedStateRegistryOwner.set(view, this)
+        view.setViewTreeLifecycleOwner(this)
+        view.setViewTreeViewModelStoreOwner(this)
+        view.setViewTreeSavedStateRegistryOwner(this)
     }
 
     private fun handleLifecycleEvent(event: Lifecycle.Event) =
@@ -49,7 +48,8 @@ class CustomDialog(context: Context) : Dialog(context, 5),
     //ViewModelStore Methods
     private val store = ViewModelStore()
 
-    override fun getViewModelStore() = store
+    override val viewModelStore: ViewModelStore
+        get() = store
 
     //SaveStateRegestry Methods
 
@@ -80,5 +80,6 @@ class CustomDialog(context: Context) : Dialog(context, 5),
         mOnBackPressedDispatcher.onBackPressed()
     }
 
-    override fun getOnBackPressedDispatcher() = mOnBackPressedDispatcher
+    override val onBackPressedDispatcher: OnBackPressedDispatcher
+        get() = mOnBackPressedDispatcher
 }

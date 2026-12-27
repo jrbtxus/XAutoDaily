@@ -49,6 +49,7 @@ import me.teble.xposed.autodaily.task.model.TaskEnv
 import me.teble.xposed.autodaily.task.model.TroopInfo
 import me.teble.xposed.autodaily.task.util.ConfigUtil
 import me.teble.xposed.autodaily.task.util.EnvFormatUtil
+import me.teble.xposed.autodaily.task.util.TaskUtil
 import me.teble.xposed.autodaily.utils.LogUtil
 import kotlin.concurrent.thread
 
@@ -326,6 +327,15 @@ fun EditEnvLayout(
                                 task?.setVariable(it.key, it.value.value)
                             } else {
                                 task?.setVariable(it.key, null)
+                            }
+                        }
+                        task?.let {
+                            // 续火时间等 cron 变量修改后，按新 cron 立即重算下次执行时间：
+                            // 今天还没到的时刻当天生效，今天已过的时刻才顺延到明天
+                            TaskUtil.recalcNextShouldExecTime(it)
+                            // 当天已执行过时清掉当天进度，否则新时间到了会被当作“任务中断续跑”跳过
+                            if (it.cron != null && it.cron != "basic") {
+                                it.taskExecStatus = TaskStatus()
                             }
                         }
                         ToastUtil.send("保存成功")
