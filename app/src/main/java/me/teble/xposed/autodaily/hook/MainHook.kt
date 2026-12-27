@@ -42,7 +42,9 @@ import me.teble.xposed.autodaily.hook.base.hostProcessName
 import me.teble.xposed.autodaily.hook.base.hostVersionCode
 import me.teble.xposed.autodaily.hook.base.hostVersionName
 import me.teble.xposed.autodaily.hook.base.injectClassLoader
+import me.teble.xposed.autodaily.hook.base.isInjectClassLoader
 import me.teble.xposed.autodaily.hook.base.load
+import me.teble.xposed.autodaily.hook.base.moduleClassLoader
 import me.teble.xposed.autodaily.hook.base.moduleLoadInit
 import me.teble.xposed.autodaily.hook.base.modulePath
 import me.teble.xposed.autodaily.hook.base.moduleRes
@@ -114,6 +116,12 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             hostPackageName = loadPackageParam.packageName
             hostProcessName = loadPackageParam.processName
             hostClassLoader = loadPackageParam.classLoader
+            // 必须尽早替换 moduleClassLoader 的 parent（在安装 Tinker 启动 hook、任何模块类初始化之前）。
+            // release 下 R8 会把 Kotlin lambda 合并成共享类，LogUtil/ProcUtil 等模块类的 <clinit>
+            // 可能提前解析到 ServletPool -> BaseServlet -> mqq.app.MSFServlet；此时若 parent 还是
+            // 原始 parent，会抛 NoClassDefFoundError 并把 ServletPool 永久标记为错误类，导致群打卡
+            // 等所有引用 ServletPool 的功能永久失败（debug 无 R8 合并所以正常）。
+            injectClassLoader(loadPackageParam.classLoader)
             TinkerStartupHook.initializeBeforeAppCreate(
                 loadPackageParam.classLoader,
                 loadPackageParam.packageName,
@@ -150,6 +158,8 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         }
         hostClassLoader = classLoader
         EzXHelperInit.setEzClassLoader(classLoader)
+        // 同步更新已注入的 XAClassLoader 的宿主 classloader（不会重复包裹）
+        injectClassLoader(classLoader)
         if (changed) {
             Log.i("XALog", "Host class loader updated: $classLoader")
         }
@@ -161,6 +171,7 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             EzXHelperInit.initAppContext(application)
             if (ProcUtil.isMain) {
                 injectClassLoader(hostClassLoader)
+                LogUtil.i("classloader injected: isInject=$isInjectClassLoader, parent=${moduleClassLoader.parent?.javaClass?.name}, host=${hostClassLoader.javaClass.name}")
                 // MMKV
                 Config.init()
                 LogUtil.i("""

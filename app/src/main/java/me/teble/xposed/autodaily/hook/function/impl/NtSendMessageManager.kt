@@ -22,6 +22,8 @@ open class NtSendMessageManager : BaseSendMessage(
     TAG = "NtSendMessageManager"
 ) {
     private lateinit var msgService: Any
+    private lateinit var kernelService: Any
+    private lateinit var getMsgServiceMethod: Method
     private lateinit var msgUtilApi: Any
     private lateinit var contactClass: Class<*>
 
@@ -40,11 +42,11 @@ open class NtSendMessageManager : BaseSendMessage(
         c == Int::class.java || c == Int::class.javaPrimitiveType
 
     override fun init() {
-        val kernelService = appRuntime.getRuntimeService(loadAs("com.tencent.qqnt.kernel.api.IKernelService"), "all")
+        kernelService = appRuntime.getRuntimeService(loadAs("com.tencent.qqnt.kernel.api.IKernelService"), "all")
         // 注意：hutool 的 Any.invoke -> getMethods 封装把 withSuperInterface 写死 false，只声明在
         // IKernelService 接口上的 getMsgService 会查不到（返回 null -> !! NPE -> init 失败）。
         // 这里同样用原生 Class.getMethods()（返回公共方法，含父类与接口继承）。
-        val getMsgServiceMethod = kernelService.javaClass.methods.firstOrNull {
+        getMsgServiceMethod = kernelService.javaClass.methods.firstOrNull {
             it.name == "getMsgService" && it.parameterTypes.isEmpty()
         } ?: kernelService.javaClass.methods.firstOrNull {
             it.parameterTypes.isEmpty() && it.returnType.name.endsWith("IKernelMsgService")
@@ -102,7 +104,16 @@ open class NtSendMessageManager : BaseSendMessage(
             ?: load("com.tencent.qqnt.kernel.nativeinterface.Contact")!!
     }
 
+    /**
+     * 重新取一次 msgService：preWarm 在 QQ 启动早期就会跑 init()，此时内核/账号可能尚未就绪，
+     * 提前缓存的 MsgService 实例可能已经失效（generateMsgUniqueId 返回 null）。发送前刷新一次。
+     */
+    private fun refreshMsgService() {
+        msgService = getMsgServiceMethod.invoke(kernelService)!!
+    }
+
     override fun sendTextMessage(uin: String, msg: String, isGroup: Boolean): Boolean {
+        runCatching { refreshMsgService() }.onFailure { LogUtil.d("refreshMsgService fail: ${it.message}") }
         val chatType = if (isGroup) 2 else 1
         val peerUid = if (isGroup) {
             uin
@@ -153,10 +164,90 @@ open class NtSendMessageManager : BaseSendMessage(
         return true
     }
 
+    private fun tryGenerateMsgUniqueId(chatType: Int): Long? {
+        generateMsgUniqueIdMethod?.let {
+            val ret = it.invoke(msgService, chatType)
+            if (ret is Long) return ret
+        }
+        getMsgUniqueIdMethod?.let {
+            val ret = it.invoke(msgService)
+            if (ret is Long) return ret
+        }
+        return null
+    }
+
+    /**
+     * 底层 IKernelMsgService 的两参/一参方法（generateMsgUniqueId(int,long) / getMsgUniqueId(long)）。
+     * MsgService 包装类返回 null 时，直接调用接口实现往往仍可用。
+     */
+    private fun tryKernelMsgUniqueId(chatType: Int): Long? {
+        val iface = load("com.tencent.qqnt.kernel.nativeinterface.IKernelMsgService")
+        val candidates = ArrayList<Any>()
+        var clazz: Class<*>? = msgService.javaClass
+        while (clazz != null && clazz != Any::class.java) {
+            clazz.declaredFields.forEach { f ->
+                runCatching {
+                    f.isAccessible = true
+                    val v = f.get(msgService)
+                    if (v != null && (iface == null || iface.isInstance(v))) {
+                        candidates.add(v)
+                    }
+                }
+            }
+            clazz = clazz.superclass
+        }
+        val nowSeconds = System.currentTimeMillis() / 1000
+        for (target in candidates) {
+            runCatching {
+                val m2 = target.javaClass.methods.firstOrNull {
+                    it.name.contains("generateMsgUniqueId", ignoreCase = true) &&
+                        it.parameterTypes.size == 2 &&
+                        isIntClass(it.parameterTypes[0]) &&
+                        (it.parameterTypes[1] == java.lang.Long.TYPE || it.parameterTypes[1] == Long::class.javaObjectType)
+                }
+                if (m2 != null) {
+                    val ret = m2.invoke(target, chatType, nowSeconds)
+                    if (ret is Long) return ret
+                }
+                val m1 = target.javaClass.methods.firstOrNull {
+                    it.name.contains("getMsgUniqueId", ignoreCase = true) &&
+                        it.parameterTypes.size == 1 &&
+                        (it.parameterTypes[0] == java.lang.Long.TYPE || it.parameterTypes[0] == Long::class.javaObjectType)
+                }
+                if (m1 != null) {
+                    val ret = m1.invoke(target, nowSeconds)
+                    if (ret is Long) return ret
+                }
+            }
+        }
+        return null
+    }
+
+    private val msgIdRandom = java.util.Random()
+    private val msgIdCounter = java.util.concurrent.atomic.AtomicInteger(msgIdRandom.nextInt())
+
+    // QQ msgUniqueId 格式：高 32 位为秒级时间戳，低 32 位为序号/随机值
+    private fun localMsgUniqueId(): Long {
+        val seconds = System.currentTimeMillis() / 1000
+        val low = ((msgIdCounter.incrementAndGet().toLong() * 2654435761L) xor
+            (msgIdRandom.nextLong() and 0xFFFFFFFFL)) and 0xFFFFFFFFL
+        return (seconds shl 32) or low
+    }
+
     private fun getMsgUniqueId(chatType: Int): Long {
-        val ret = generateMsgUniqueIdMethod?.invoke(msgService, chatType)
-            ?: getMsgUniqueIdMethod?.invoke(msgService)
-            ?: throw RuntimeException("生成 msgUniqueId 的方法未初始化")
-        return ret as Long
+        if (generateMsgUniqueIdMethod == null && getMsgUniqueIdMethod == null) {
+            throw RuntimeException("生成 msgUniqueId 的方法未初始化（generate/get 均为 null）")
+        }
+        // 1. 正常调用
+        tryGenerateMsgUniqueId(chatType)?.let { return it }
+        // 2. 可能是 msgService 取得太早（内核/账号未就绪），刷新后重试
+        runCatching { refreshMsgService() }
+        tryGenerateMsgUniqueId(chatType)?.let { return it }
+        // 3. 尝试底层 IKernelMsgService 的方法
+        tryKernelMsgUniqueId(chatType)?.let { return it }
+        // 4. 最后兜底：按 QQ 的 msgId 格式本地生成，避免续火花整任务直接失败
+        val local = localMsgUniqueId()
+        LogUtil.i("generateMsgUniqueId 返回 null（chatType=$chatType, msgService=${msgService.javaClass.name}），使用本地生成 msgId=$local")
+        return local
     }
 }

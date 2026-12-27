@@ -6,9 +6,13 @@ import me.teble.xposed.autodaily.utils.fieldValue
 import java.net.URL
 
 class XAClassLoader(
-    private val qClassLoader: ClassLoader,
+    @Volatile private var qClassLoader: ClassLoader,
     private val mParentClassLoader: ClassLoader
 ) : ClassLoader() {
+
+    fun updateHostClassLoader(hostClassLoader: ClassLoader) {
+        qClassLoader = hostClassLoader
+    }
 
     @Throws(ClassNotFoundException::class)
     override fun loadClass(name: String, resolve: Boolean): Class<*> {
@@ -53,15 +57,21 @@ class XAClassLoader(
 }
 
 fun injectClassLoader(hostClassLoader: ClassLoader) {
-    val fParent = ClassLoader::class.java.field("parent")!!
     val mClassloader = moduleClassLoader
     val parentClassloader = mClassloader.fieldValue("parent", true) as ClassLoader
+    // 已经注入过：只更新宿主 classloader，不要重复包裹（Tinker/onCreate 会多次更新 hostClassLoader）
+    if (parentClassloader is XAClassLoader) {
+        parentClassloader.updateHostClassLoader(hostClassLoader)
+        isInjectClassLoader = true
+        return
+    }
     runCatching {
-        if (XAClassLoader::class.java != parentClassloader.javaClass) {
-            LogUtil.d("replace parent classloader")
-            fParent.set(mClassloader, XAClassLoader(hostClassLoader, parentClassloader))
-            isInjectClassLoader = true
-        }
+        val fParent = ClassLoader::class.java.field("parent")!!
+        // 先替换 parent 再打日志：LogUtil 的 <clinit> 可能触发 R8 合并 lambda 类校验，
+        // 间接解析 ServletPool -> mqq.app.MSFServlet，此时 parent 必须已经能加载宿主类。
+        fParent.set(mClassloader, XAClassLoader(hostClassLoader, parentClassloader))
+        isInjectClassLoader = true
+        LogUtil.d("replace parent classloader")
     }.onFailure { LogUtil.e(it) }
 }
 
