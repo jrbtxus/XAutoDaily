@@ -19,6 +19,7 @@ import me.teble.xposed.autodaily.ui.XAutoDailyApp.Sign
 @SuppressLint("MutableCollectionMutableState")
 @Composable
 fun SignLayout(navController: NavHostController) {
+    val taskDataVersion = ConfUnit.taskDataVersion.value
     ActivityView(title = "签到设置") {
         var conf by remember {
             mutableStateOf(TaskProperties(0, 0, emptyList(), emptyList()))
@@ -26,7 +27,7 @@ fun SignLayout(navController: NavHostController) {
         val errorMap by remember {
             mutableStateOf(mutableMapOf<String, String>())
         }
-        LaunchedEffect(errorMap) {
+        LaunchedEffect(errorMap, taskDataVersion) {
             conf = ConfigUtil.loadSaveConf()
             conf.taskGroups.forEach { taskGroup ->
                 taskGroup.tasks.forEach {
@@ -59,7 +60,7 @@ fun SignLayout(navController: NavHostController) {
                             var lastExecTime by remember { mutableStateOf("") }
                             var lastExecMsg by remember { mutableStateOf("") }
                             var nextShouldExecTime by remember { mutableStateOf("") }
-                            LaunchedEffect(checked) {
+                            LaunchedEffect(checked, taskDataVersion) {
                                 title = buildString {
                                     append(task.id)
                                     if (clickFlag) {

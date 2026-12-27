@@ -337,8 +337,10 @@ fun EditEnvLayout(
                             if (it.cron != null && it.cron != "basic") {
                                 it.taskExecStatus = TaskStatus()
                             }
+                            // 通知界面：任务数据已变更，「下次」显示需要重新读取
+                            ConfUnit.taskDataVersion.value++
                         }
-                        ToastUtil.send("保存成功")
+                        ToastUtil.send("保存成功，下次触发：${task?.nextShouldExecTime ?: "未计算"}")
                     } catch (e: Throwable) {
                         ToastUtil.send("保存失败，详情查看日志")
                         LogUtil.e(e, "保存变量失败：")

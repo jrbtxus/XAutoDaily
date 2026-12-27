@@ -1,5 +1,6 @@
 package me.teble.xposed.autodaily.ui
 
+import androidx.compose.runtime.mutableStateOf
 import kotlinx.serialization.Serializable
 import me.teble.xposed.autodaily.BuildConfig
 import me.teble.xposed.autodaily.hook.config.Config.accountConfig
@@ -32,6 +33,12 @@ import me.teble.xposed.autodaily.utils.parse
 import me.teble.xposed.autodaily.utils.toJsonString
 
 object ConfUnit {
+    /**
+     * 任务相关数据（如 nextShouldExecTime）的版本号。
+     * 保存环境变量等修改后自增，UI 用一个 snapshot state 订阅它即可刷新「下次」显示。
+     */
+    val taskDataVersion = mutableStateOf(0)
+
     val needUpdate: Boolean get() {
         metaInfoCache?.let {
             if (BuildConfig.VERSION_CODE < it.app.versionCode) {
