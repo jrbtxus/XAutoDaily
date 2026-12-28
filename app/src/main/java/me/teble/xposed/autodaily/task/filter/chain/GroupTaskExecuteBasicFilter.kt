@@ -7,6 +7,7 @@ import me.teble.xposed.autodaily.task.model.Task
 import me.teble.xposed.autodaily.task.request.enum.ReqType
 import me.teble.xposed.autodaily.task.util.TaskUtil
 import me.teble.xposed.autodaily.utils.LogUtil
+import me.teble.xposed.autodaily.utils.TaskGroupRunner
 
 class GroupTaskExecuteBasicFilter: GroupTaskFilter(
     TAG = "GroupTaskExecuteBasicFilter"
@@ -21,9 +22,12 @@ class GroupTaskExecuteBasicFilter: GroupTaskFilter(
         val type = ReqType.getType(groupTask.type.split("|")[0])
         groupTask.preTasks.forEach {
             if (it.cron == "basic") {
+                TaskGroupRunner.checkCancelled()
                 try {
                     executeBasicTask(type, it, relayTaskMap, env)
                 } catch (e: Throwable) {
+                    if (e is InterruptedException) throw e
+                    TaskGroupRunner.checkCancelled()
                     LogUtil.e(e, "执行basic任务失败，跳过本次执行")
                     return
                 }

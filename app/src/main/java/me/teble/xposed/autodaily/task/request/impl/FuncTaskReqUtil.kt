@@ -7,12 +7,14 @@ import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool.publicAccountM
 import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool.qzIntimateSpaceManager
 import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool.sendMessageManager
 import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool.yunDongStepsManager
+import me.teble.xposed.autodaily.hook.function.proxy.FunctionUnavailableException
 import me.teble.xposed.autodaily.task.model.Task
 import me.teble.xposed.autodaily.task.request.ITaskReqUtil
 import me.teble.xposed.autodaily.task.request.model.TaskRequest
 import me.teble.xposed.autodaily.task.request.model.TaskResponse
 import me.teble.xposed.autodaily.task.util.EnvFormatUtil
 import me.teble.xposed.autodaily.utils.LogUtil
+import me.teble.xposed.autodaily.utils.TaskGroupRunner
 import me.teble.xposed.autodaily.utils.toJsonString
 import java.lang.Integer.min
 
@@ -28,22 +30,32 @@ object FuncTaskReqUtil : ITaskReqUtil {
         }
     }
 
-    override fun executor(taskRequest: TaskRequest): TaskResponse {
-        val url = taskRequest.url
+    override fun executor(taskRequest: TaskRequest): TaskResponse = try {
+        executeFunction(taskRequest.url)
+    } catch (e: FunctionUnavailableException) {
+        LogUtil.e(e)
+        functionResult(201, "功能暂不可用，详情请看日志")
+    }
+
+    private fun <T : BaseFunction> T.ready(): T {
+        if (!isInit) throw FunctionUnavailableException("功能 $TAG 初始化失败")
+        TaskGroupRunner.checkCancelled()
+        return this
+    }
+
+    private fun executeFunction(url: String): TaskResponse {
         val paramMap = splitParam(url)
         LogUtil.d("paramMap -> $paramMap")
-        val manager: BaseFunction
         LogUtil.d("--------$url-------")
         var message = ""
-        var resultCode = 200
         when {
             url.startsWith("xa://FavoriteManager/favoriteAllVoter") -> {
                 LogUtil.d("--------favoriteAllVoter-------")
                 val maxPage = paramMap["maxPage"]!!.toInt()
                 val maxDays = paramMap["maxDays"]!!.toInt()
                 LogUtil.d("maxPage: $maxPage, maxDays: $maxDays")
-                manager = favoriteManager
-                val res = favoriteManager.getAllVoter(maxPage, maxDays)
+                val manager = favoriteManager.ready()
+                val res = manager.getAllVoter(maxPage, maxDays)
                 LogUtil.d("满足要求点赞列表人数: ${res.size}")
                 var favoriteCnt = 0
                 res.forEach {
@@ -51,8 +63,9 @@ object FuncTaskReqUtil : ITaskReqUtil {
                     val cnt = it.availableCnt
                     val uin = it.uin
                     if (it.availableCnt > 0) {
+                        TaskGroupRunner.checkCancelled()
                         Thread.sleep(1000)
-                        if (favoriteManager.syncFavorite(uin, min(cnt.toInt(), 20))) {
+                        if (manager.syncFavorite(uin, min(cnt.toInt(), 20))) {
                             favoriteCnt++
                         }
                     }
@@ -61,61 +74,36 @@ object FuncTaskReqUtil : ITaskReqUtil {
             }
             url.startsWith("xa://FavoriteManager/favorite") -> {
                 val uin = paramMap["uin"]!!.toLong()
-                manager = favoriteManager
-                if (!favoriteManager.syncFavorite(uin, 20)) {
-                    message = "执行失败"
-                    resultCode = -1
-                }
+                return actionResult { favoriteManager.ready().syncFavorite(uin, 20) }
             }
             url.startsWith("xa://SendMessageManager/sendMessage/friend") -> {
                 val uin = paramMap["uin"]!!
                 val data = paramMap["msg"]!!
-                manager = sendMessageManager
-                if (!sendMessageManager.isInit) {
-                    return TaskResponse(null, "功能版本不适配，详情请看日志", 201)
-                }
-                if (!sendMessageManager.sendTextMessage(uin, data, false)) {
-                    message = "执行失败"
-                    resultCode = -1
-                }
+                return actionResult { sendMessageManager.ready().sendTextMessage(uin, data, false) }
             }
             url.startsWith("xa://SendMessageManager/sendMessage/group") -> {
                 val uin = paramMap["uin"]!!
                 val data = paramMap["msg"]!!
-                manager = sendMessageManager
-                if (!sendMessageManager.isInit) {
-                    return TaskResponse(null, "功能版本不适配，详情请看日志", 201)
-                }
-                if (!sendMessageManager.sendTextMessage(uin, data, true)) {
-                    message = "执行失败"
-                    resultCode = -1
-                }
+                return actionResult { sendMessageManager.ready().sendTextMessage(uin, data, true) }
             }
             url.startsWith("xa://GroupSignInManager/signIn") -> {
                 val groupUin = paramMap["uin"]!!
-                manager = groupSignInManager
-                groupSignInManager.syncSignIn(groupUin)
+                return actionResult { groupSignInManager.ready().syncSignIn(groupUin) }
             }
             url.startsWith("xa://PublicAccountManager/vipPublicAccountSignIn") -> {
-                manager = publicAccountManager
-                publicAccountManager.vipPublicAccountSignIn()
+                publicAccountManager.ready().vipPublicAccountSignIn()
             }
             url.startsWith("xa://YunDongStepsManager/reportSteps") -> {
                 val steps = paramMap["steps"]!!.toInt()
-                manager = yunDongStepsManager
-                yunDongStepsManager.reportSteps(steps)
+                yunDongStepsManager.ready().reportSteps(steps)
             }
             url.startsWith("xa://QZIntimateSpaceManager/doCheckInRequest") -> {
                 val spaceId = paramMap["spaceId"]!!
-                manager = qzIntimateSpaceManager
-                qzIntimateSpaceManager.doCheckInRequest(spaceId)
+                qzIntimateSpaceManager.ready().doCheckInRequest(spaceId)
             }
             else -> return TaskResponse(null, "不支持的功能", 500)
         }
-        if (!manager.isInit) {
-            return TaskResponse(null, "功能版本不适配，详情请看日志", 201)
-        }
-        return TaskResponse(null, if (message.isNotEmpty()) "执行成功" else message, resultCode)
+        return functionResult(200, message)
     }
 
     private fun splitParam(url: String): Map<String, String> {
