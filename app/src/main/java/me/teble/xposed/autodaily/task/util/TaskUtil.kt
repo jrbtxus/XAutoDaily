@@ -106,12 +106,8 @@ object TaskUtil {
                 val response = taskReqUtil.executor(requests[i])
                 val result = handleCallback(response, task, env)
                 lastMsg = result.msg
-                if (result.success) {
-                    status.successCount++
-                } else {
-                    LogUtil.i("任务【${task.id}】执行失败: $lastMsg")
-                }
-                status.reqCount++
+                status = status.record(result.outcome)
+                if (result.outcome != TaskOutcome.SUCCESS) LogUtil.i("任务【${task.id}】$lastMsg")
                 if (task.isCronTask) {
                     task.taskExecStatus = status
                 }
@@ -131,28 +127,16 @@ object TaskUtil {
             task.lastExecTime = now.format()
             val realCron = format(task.cron, null, env)
             task.nextShouldExecTime = checkNotNull(nextCronTime(realCron, now))
-            task.lastExecMsg =
-                if (status.reqCount == 1) {
-                    if (status.successCount == 1) {
-                        if (ConfUnit.showTaskToast) {
-                            ToastUtil.send("任务【${task.id}】 $lastMsg")
-                        }
-                        lastMsg
-                    } else {
-                        if (ConfUnit.showTaskToast) {
-                            ToastUtil.send("任务【${task.id}】 $lastMsg")
-                        }
-                        lastMsg
-                    }
-                } else {
-                    LogUtil.i(
-                        "任务【${task.id}】执行完毕，成功${status.successCount}个，失败${status.reqCount - status.successCount}个"
-                    )
-                    if (ConfUnit.showTaskToast) {
-                        ToastUtil.send("任务【${task.id}】执行完毕，成功${status.successCount}个，失败${status.reqCount - status.successCount}个")
-                    }
-                    "执行成功${status.successCount}个，失败${status.reqCount - status.successCount}个"
-                }
+            task.lastExecMsg = if (status.reqCount == 1) {
+                if (ConfUnit.showTaskToast) ToastUtil.send("任务【${task.id}】 $lastMsg")
+                lastMsg
+            } else {
+                val totals = "成功${status.successCount}个，未成功${status.reqCount - status.successCount}个"
+                val summary = "任务【${task.id}】执行完毕，$totals"
+                LogUtil.i(summary)
+                if (ConfUnit.showTaskToast) ToastUtil.send(summary)
+                "执行$totals"
+            }
         }
         // 未配置断言器允许失败，防止不重要的依赖任务中断任务流程
         return task.callback.assert == null || status.successCount > 0
@@ -172,28 +156,17 @@ object TaskUtil {
         // 是否合理
         data ?: throw RuntimeException("响应为空")
         extract(data!!, response.headersText, callback.extracts, env)
-        val success: Boolean = if (callback.assert == null) {
-            response.code == 200
-        } else {
-            format(callback.assert.key, env) == format(callback.assert.value, env)
+        val outcome = response.outcome(callback.assert?.let { format(it.key, env) == format(it.value, env) })
+        val template = when (outcome) {
+            TaskOutcome.SUCCESS -> callback.sucMsg
+            TaskOutcome.FAILURE -> callback.errMsg
+            TaskOutcome.UNKNOWN -> return CallbackResult(outcome, outcome.message)
         }
         var resultMsg = buildString {
-            if (success) {
-                append("执行成功")
-                callback.sucMsg?.let {
-                    val msg = format(it, env)
-                    if (msg.isNotEmpty()) {
-                        append(": $msg")
-                    }
-                }
-            } else {
-                append("执行失败")
-                callback.errMsg?.let {
-                    val msg = format(it, env)
-                    if (msg.isNotEmpty()) {
-                        append(": $msg")
-                    }
-                }
+            append(outcome.message)
+            template?.let {
+                val msg = format(it, env)
+                if (msg.isNotEmpty()) append(": $msg")
             }
         }
         callback.replaces?.forEach {
@@ -201,11 +174,11 @@ object TaskUtil {
         }
         LogUtil.i(
             """handleCallback -> 
-            |   success: $success
+            |   success: ${outcome == TaskOutcome.SUCCESS}
             |   msg: $resultMsg
         """.trimMargin()
         )
-        return CallbackResult(success = success, msg = resultMsg)
+        return CallbackResult(outcome, resultMsg)
     }
 
     private fun extract(
@@ -310,8 +283,8 @@ object TaskUtil {
         return accountConfig.getString("$taskId#$ENV_VARIABLE#$key")
     }
 
-    data class CallbackResult(
-        val success: Boolean,
+    private data class CallbackResult(
+        val outcome: TaskOutcome,
         val msg: String
     )
 }
