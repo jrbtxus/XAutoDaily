@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.Divider
+import androidx.compose.material.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -49,6 +50,7 @@ fun SignLayout(navController: NavHostController) {
             // 绘制间隔
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            item { Text("计划时间按北京时间显示，通常每 10 分钟检查并执行已到期的任务。") }
             conf.taskGroups.forEach { taskGroup ->
                 item {
                     GroupList(title = taskGroup.id) {
@@ -70,7 +72,7 @@ fun SignLayout(navController: NavHostController) {
                                 desc = task.desc
                                 lastExecTime = task.lastExecTime ?: "从未执行"
                                 lastExecMsg = task.lastExecMsg ?: ""
-                                nextShouldExecTime = task.nextShouldExecTime ?: "从未执行"
+                                nextShouldExecTime = task.nextShouldExecTime ?: "未计算"
                             }
                             // 绘制分割线
                             Divider(color = Color(color = 0xFFF2F2F2), thickness = 1.dp)
@@ -86,7 +88,7 @@ fun SignLayout(navController: NavHostController) {
                                     task.reset()
                                     lastExecTime = "从未执行"
                                     lastExecMsg = ""
-                                    nextShouldExecTime = "从未执行"
+                                    nextShouldExecTime = "未计算"
                                     if (errorMap.containsKey(task.id)) {
                                         errorMap.remove(task.id)
                                     }
@@ -99,7 +101,7 @@ fun SignLayout(navController: NavHostController) {
                                         add(errorMap[task.id]!!)
                                     }
                                     add("上次: $lastExecTime, 响应: $lastExecMsg")
-                                    add("下次: $nextShouldExecTime")
+                                    add("计划到期：$nextShouldExecTime")
                                 }),
                                 onClick = {
                                     if (clickFlag) {
