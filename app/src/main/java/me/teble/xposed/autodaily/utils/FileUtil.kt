@@ -16,7 +16,6 @@ import java.io.*
 import java.time.LocalDateTime
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import cn.hutool.core.io.FileUtil as HFileUtil
 
@@ -174,80 +173,19 @@ object FileUtil {
 
     @JvmStatic
     fun backupConfig() {
-        val backupOutputStream = exportOutputStream("XAutoDaily_config_${LocalDateTime.now()}.zip")
-        val configDir = Config.mmkvDir
-        val configFiles = listConfigFiles(configDir)
-        ZipOutputStream(backupOutputStream).use { os ->
-            val comment = "XAutoDaily $BUILD_TYPE $VERSION_NAME ($VERSION_CODE)"
-            os.setComment(comment)
-            os.setLevel(Deflater.BEST_COMPRESSION)
-            configFiles.forEach {
-                zipAddFile(os, it, configDir)
-            }
-        }
+        ConfigBackup.write(Config.mmkvDir, exportOutputStream("XAutoDaily_config_${LocalDateTime.now()}.zip"),
+            "XAutoDaily $BUILD_TYPE $VERSION_NAME ($VERSION_CODE)")
     }
 
     @JvmStatic
     fun backupConfig(zipFd: ParcelFileDescriptor) {
-        val configDir = Config.mmkvDir
-        val configFiles = listConfigFiles(configDir)
-        ZipOutputStream(FileOutputStream(zipFd.fileDescriptor)).use { os ->
-            val comment = "XAutoDaily $BUILD_TYPE $VERSION_NAME ($VERSION_CODE)"
-            os.setComment(comment)
-            os.setLevel(Deflater.BEST_COMPRESSION)
-            configFiles.forEach {
-                zipAddFile(os, it, configDir)
-            }
-        }
+        ConfigBackup.write(Config.mmkvDir, FileOutputStream(zipFd.fileDescriptor),
+            "XAutoDaily $BUILD_TYPE $VERSION_NAME ($VERSION_CODE)")
     }
 
     @JvmStatic
     fun restoreBackupConfig(backupFile: File, restoreDir: File) {
-        if (!restoreDir.exists()) {
-            restoreDir.mkdirs()
-        }
-        ZipFile(backupFile).use { zip ->
-            LogUtil.d("restoreBackupConfig, zip.size: ${zip.size()}")
-            val entries = zip.entries()
-            while (entries.hasMoreElements()) {
-                val entry = entries.nextElement()
-                LogUtil.log("file name -> ${entry.name}")
-                if (entry.isDirectory) {
-                    val dir = File(restoreDir, entry.name)
-                    if (dir.isFile) {
-                        dir.delete()
-                    }
-                    if (!dir.exists()) {
-                        dir.mkdirs()
-                    }
-                } else {
-                    val inputStream = zip.getInputStream(entry)
-                    val fileName = entry.name
-                    val file = File(restoreDir, fileName)
-                    if (file.exists()) {
-                        file.delete()
-                    }
-                    FileOutputStream(file).use { fos ->
-                        inputStream.copyTo(fos)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun listConfigFiles(configDir: File): List<File> {
-        val backupFiles = mutableListOf<File>()
-        configDir.listFiles()?.forEach {
-            val name = it.name
-            if (it.isFile && name.endsWith(".crc")) {
-                val config = File(it.absolutePath.substringBeforeLast(".crc"))
-                if (config.exists()) {
-                    backupFiles.add(config)
-                    backupFiles.add(it)
-                }
-            }
-        }
-        return backupFiles
+        ConfigBackup.restore(backupFile, restoreDir)
     }
 
     @JvmStatic
@@ -261,7 +199,8 @@ object FileUtil {
     }
 
     fun saveFile(uri: Uri, file: File) {
-        hostContext.contentResolver.openInputStream(uri)?.use { input ->
+        val stream = hostContext.contentResolver.openInputStream(uri) ?: throw IOException("无法打开备份文件")
+        stream.use { input ->
             FileOutputStream(file).use { output ->
                 input.copyTo(output)
             }
