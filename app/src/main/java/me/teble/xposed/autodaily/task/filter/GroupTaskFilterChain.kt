@@ -1,5 +1,6 @@
 package me.teble.xposed.autodaily.task.filter
 
+import me.teble.xposed.autodaily.hook.function.proxy.FunctionUnavailableException
 import me.teble.xposed.autodaily.hook.notification.XANotification
 import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
 import me.teble.xposed.autodaily.task.filter.chain.GroupTaskCheckExecuteFilter
@@ -13,6 +14,7 @@ import me.teble.xposed.autodaily.task.util.TaskUtil
 import me.teble.xposed.autodaily.task.util.formatDate
 import me.teble.xposed.autodaily.ui.ConfUnit
 import me.teble.xposed.autodaily.ui.errInfo
+import me.teble.xposed.autodaily.ui.lastExecMsg
 import me.teble.xposed.autodaily.ui.refreshErrors
 import me.teble.xposed.autodaily.utils.LogUtil
 import me.teble.xposed.autodaily.utils.TaskGroupRunner
@@ -58,43 +60,58 @@ class GroupTaskFilterChain(
             filter.doFilter(relayTaskMap, taskList, env, this)
         } else {
             val reqType = ReqType.getType(taskGroup.type.split("|").first())
-            for (task in taskList) {
-                TaskGroupRunner.checkCancelled()
+            runGroupTasks(taskList, ::handleError) { task ->
                 if (task.refreshErrors(TimeUtil.getCNDate().formatDate()).isPaused) {
                     LogUtil.i("任务${task.id}执行错误次数超过3次，本次启动暂停执行")
-                    continue
+                    return@runGroupTasks
                 }
-                try {
-                    XANotification.setContent("正在执行任务${task.id}")
-                    TaskUtil.execute(reqType, task, relayTaskMap, env)
-                } catch (e: Throwable) {
-                    if (e is InterruptedException) throw e
-                    TaskGroupRunner.checkCancelled()
-                    when (e) {
-                        is ConnectException,
-                        is SocketException,
-                        is SocketTimeoutException,
-                        is UnknownHostException,
-                        is InterruptedIOException,
-                        is SSLHandshakeException,
-                        is TaskTimeoutException -> {
-                            LogUtil.e(e, "执行任务 ${task.id} 出现网络异常，等待重试: ")
-                        }
-                        else -> {
-                            LogUtil.e(e, "执行任务 ${task.id} 异常: ")
-                            // 请求可能跨过午夜，按异常发生时的北京日期重新取计数。
-                            val today = TimeUtil.getCNDate().formatDate()
-                            val taskException = task.refreshErrors(today)
-                            taskException.count++
-                            taskException.dateStr = today
-                            task.errInfo = taskException
-                            if (taskException.isPaused && ConfUnit.enableTaskExceptionNotification) {
-                                XANotification.notify("任务${task.id}执行异常，本次启动跳过执行")
-                            }
-                        }
-                    }
+                XANotification.setContent("正在执行任务${task.id}")
+                TaskUtil.execute(reqType, task, relayTaskMap, env)
+            }
+        }
+    }
+
+    private fun handleError(task: Task, e: Throwable) {
+        when (e) {
+            is ConnectException, is SocketException, is SocketTimeoutException,
+            is UnknownHostException, is InterruptedIOException, is SSLHandshakeException,
+            is TaskTimeoutException -> LogUtil.e(e, "执行任务 ${task.id} 出现网络异常，等待重试: ")
+            else -> {
+                LogUtil.e(e, "执行任务 ${task.id} 异常: ")
+                // 请求可能跨过午夜，按异常发生时的北京日期重新取计数。
+                val today = TimeUtil.getCNDate().formatDate()
+                val taskException = task.refreshErrors(today)
+                taskException.count++
+                taskException.dateStr = today
+                task.errInfo = taskException
+                if (e is FunctionUnavailableException) {
+                    task.lastExecMsg = if (taskException.isPaused) "群打卡未发送，已暂停重试" else "群打卡未发送，等待重试"
+                }
+                if (taskException.isPaused && ConfUnit.enableTaskExceptionNotification) {
+                    XANotification.notify("任务${task.id}执行异常，本次启动跳过执行")
                 }
             }
         }
     }
+}
+
+internal inline fun <T> runGroupTasks(
+    tasks: List<T>,
+    onError: (T, Throwable) -> Unit,
+    execute: (T) -> Unit
+) {
+    var firstFailure: Throwable? = null
+    for (task in tasks) {
+        TaskGroupRunner.checkCancelled()
+        try {
+            execute(task)
+        } catch (e: Throwable) {
+            if (e is InterruptedException) throw e
+            TaskGroupRunner.checkCancelled()
+            onError(task, e)
+            if (firstFailure == null) firstFailure = e
+        }
+    }
+    // 同组其余任务仍可执行，但有异常的这一轮不能被执行器报告为正常完成。
+    firstFailure?.let { throw it }
 }

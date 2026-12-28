@@ -1,8 +1,6 @@
 package me.teble.xposed.autodaily.hook.oidb.cmd;
 
-import com.tencent.mobileqq.pb.ByteStringMicro;
 import com.tencent.mobileqq.pb.MessageMicro;
-import com.tencent.mobileqq.pb.PBBytesField;
 import com.tencent.mobileqq.pb.PBEnumField;
 import com.tencent.mobileqq.pb.PBField;
 import com.tencent.mobileqq.pb.PBFloatField;
@@ -11,18 +9,8 @@ import com.tencent.mobileqq.pb.PBInt64Field;
 import com.tencent.mobileqq.pb.PBRepeatField;
 import com.tencent.mobileqq.pb.PBRepeatMessageField;
 import com.tencent.mobileqq.pb.PBStringField;
-import com.tencent.mobileqq.pb.PBUInt32Field;
 
 public final class oidb_0xeb7 {
-
-    // 群签到只读回执：只解析结果和业务包，不依赖宿主外层类的字段映射实现。
-    public static final class SignInEnvelope extends MessageMicro<SignInEnvelope> {
-        static final MessageMicro.FieldMap __fieldMap__ = MessageMicro.initFieldMap(
-            new int[]{24, 34}, new String[]{"uint32_result", "bytes_bodybuffer"},
-            new Object[]{0, ByteStringMicro.EMPTY}, SignInEnvelope.class);
-        public final PBUInt32Field uint32_result = PBField.initUInt32(0);
-        public final PBBytesField bytes_bodybuffer = PBField.initBytes(ByteStringMicro.EMPTY);
-    }
 
     /* compiled from: P */
     /* loaded from: classes23.dex */

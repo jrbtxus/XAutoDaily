@@ -14,7 +14,6 @@ import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0xeb7
 import me.teble.xposed.autodaily.hook.utils.OidbUtil
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil.appInterface
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil.currentUin
-import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
 import me.teble.xposed.autodaily.utils.LogUtil
 import me.teble.xposed.autodaily.utils.getFields
 import me.teble.xposed.autodaily.utils.getMethods
@@ -93,44 +92,33 @@ open class GroupSignInManager : BaseFunction(
         }
     }
 
-    private fun decodeResponse(toServiceMsg: ToServiceMsg, fromServiceMsg: FromServiceMsg) {
+    private fun decodeResponse(fromServiceMsg: FromServiceMsg) {
+        val toServiceMsg = fromServiceMsg.attributes[FromServiceMsg::class.java.simpleName] as ToServiceMsg
         MethodHandleUtil.invokeSpecial<Unit>(mqqService, mHandlerResponse, fromServiceMsg.isSuccess, toServiceMsg, fromServiceMsg, null)
     }
 
-    private fun signIn(groupUin: String, requestSeq: Int) {
+    private fun createSignInRequest(groupUin: String): ToServiceMsg {
+        val memberUin = "$currentUin"
         val reqBody = oidb_0xeb7.ReqBody()
         val signWriteReq = oidb_0xeb7.StSignInWriteReq()
         signWriteReq.groupId.set(groupUin)
-        signWriteReq.uid.set("$currentUin")
+        signWriteReq.uid.set(memberUin)
         signWriteReq.clientVersion.set(hostVersionName)
         reqBody.signInWriteReq.set(signWriteReq)
 
-        val toServiceMsg = OidbUtil.makeOIDBPkg(
+        return OidbUtil.makeOIDBPkg(
             "OidbSvc.0xeb7", 0xeb7, 1, reqBody.toByteArray()).apply {
-            appSeq = requestSeq
             extraData.putString("troopUin", groupUin)
-            extraData.putString("memberUin", "$currentUin")
+            extraData.putString("memberUin", memberUin)
             extraData.putInt("signInScene", 0)
             extraData.putBoolean("isWrite", true)
         }
-        sendReq(toServiceMsg)
     }
 
-    /** true 已成功，false 已失败，null 表示回执无法确认。 */
-    open fun syncSignIn(groupUin: String): Boolean? {
+    /** 成功表示收到了本次请求的匹配回包，不代表服务端已写入签到记录。 */
+    open fun syncSignIn(groupUin: String): Boolean {
         LogUtil.i("group signIn -> $groupUin")
-        val fromServiceMsg = troopClockInServlet.withRequest { seq ->
-            signIn(groupUin, seq)
-            troopClockInServlet.waitReceive(seq, 30_000)
-        } ?: run {
-            LogUtil.i("执行群签到 $groupUin 超时")
-            throw TaskTimeoutException("执行群签到 $groupUin 超时")
-        }
-        val toServiceMsg = fromServiceMsg.attributes[FromServiceMsg::class.java.simpleName] as ToServiceMsg
-        decodeResponse(toServiceMsg, fromServiceMsg)
-        if (!fromServiceMsg.isSuccess || fromServiceMsg.resultCode != 1000) return false
-        return parseSignInReceipt(fromServiceMsg.wupBuffer).also {
-            if (it == null) LogUtil.w("群签到回执缺失或解析失败，无法确认执行结果")
-        }
+        val reply = troopClockInServlet.sendAndAwait(createSignInRequest(groupUin), ::sendReq)
+        return completeSignIn(groupUin, reply, ::decodeResponse, LogUtil::w)
     }
 }

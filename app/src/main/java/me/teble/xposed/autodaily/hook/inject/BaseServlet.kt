@@ -8,16 +8,16 @@ import me.teble.xposed.autodaily.utils.toMap
 import mqq.app.MSFServlet
 import mqq.app.Packet
 
-abstract class BaseServlet: MSFServlet() {
-
-    private val responses = PendingResponses<FromServiceMsg>()
+abstract class BaseServlet internal constructor(
+    internal val responses: PendingResponses<FromServiceMsg> = PendingResponses()
+) : MSFServlet() {
 
     fun <R> withRequest(block: (Int) -> R): R = responses.withRequest(block)
 
     fun getReceiveAndRemove(seq: Int): FromServiceMsg? = responses.await(seq, 0)
 
-    /** 超时才返回 null；线程中断由调用方沿异常路径结束本轮任务。 */
-    fun waitReceive(seq: Int, timeoutMs: Long): FromServiceMsg? = responses.await(seq, timeoutMs)
+    protected open fun deliver(request: ToServiceMsg, response: FromServiceMsg): Boolean =
+        responses.receive(request.appSeq, response)
 
     override fun onReceive(intent: Intent, fromServiceMsg: FromServiceMsg) {
         val toServiceMsg: ToServiceMsg =
@@ -27,7 +27,9 @@ abstract class BaseServlet: MSFServlet() {
         LogUtil.d(toServiceMsg.extraData.toMap().toString())
         LogUtil.d("${this::class.java.simpleName} -> onReceive: $fromServiceMsg")
         LogUtil.d(fromServiceMsg.extraData.toMap().toString())
-        responses.receive(toServiceMsg.appSeq, fromServiceMsg)
+        if (!deliver(toServiceMsg, fromServiceMsg)) {
+            LogUtil.d("${this::class.java.simpleName} 忽略未匹配或重复的回调，appSeq=${toServiceMsg.appSeq}")
+        }
     }
 
     override fun onSend(intent: Intent, packet: Packet) {

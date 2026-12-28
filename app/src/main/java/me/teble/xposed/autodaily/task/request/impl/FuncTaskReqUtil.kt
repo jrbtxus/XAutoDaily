@@ -30,12 +30,8 @@ object FuncTaskReqUtil : ITaskReqUtil {
         }
     }
 
-    override fun executor(taskRequest: TaskRequest): TaskResponse = try {
-        executeFunction(taskRequest.url)
-    } catch (e: FunctionUnavailableException) {
-        LogUtil.e(e)
-        functionResult(201, "功能暂不可用，详情请看日志")
-    }
+    override fun executor(taskRequest: TaskRequest): TaskResponse =
+        executeFunctionRequest(taskRequest.url, { LogUtil.e(it) }, ::executeFunction)
 
     private fun <T : BaseFunction> T.ready(): T {
         if (!isInit) throw FunctionUnavailableException("功能 $TAG 初始化失败")
@@ -86,7 +82,7 @@ object FuncTaskReqUtil : ITaskReqUtil {
                 val data = paramMap["msg"]!!
                 return actionResult { sendMessageManager.ready().sendTextMessage(uin, data, true) }
             }
-            url.startsWith("xa://GroupSignInManager/signIn") -> {
+            url.startsWith(GROUP_SIGN_IN) -> {
                 val groupUin = paramMap["uin"]!!
                 return actionResult { groupSignInManager.ready().syncSignIn(groupUin) }
             }
