@@ -21,6 +21,7 @@ import me.teble.xposed.autodaily.hook.utils.ToastUtil
 import me.teble.xposed.autodaily.utils.FileUtil
 import me.teble.xposed.autodaily.utils.LogUtil
 import java.io.File
+import java.io.IOException
 import java.time.LocalDateTime
 import java.util.concurrent.CompletableFuture.runAsync
 import kotlin.system.exitProcess
@@ -60,14 +61,13 @@ fun OtherLayout(navController: NavHostController) {
                     val context = hostContext
                     val contentResolver = context.contentResolver
                     try {
-                        contentResolver.openFileDescriptor(uri, "wt").use { zipFd ->
-                            zipFd?.let {
-                                FileUtil.backupConfig(zipFd)
-                            }
-                        }
+                        val descriptor = contentResolver.openFileDescriptor(uri, "wt")
+                            ?: throw IOException("无法打开备份输出文件")
+                        descriptor.use { FileUtil.backupConfig(it) }
                         ToastUtil.send("备份成功")
-                    } catch (e: Throwable) {
-                        LogUtil.e(e, "save log failed")
+                    } catch (e: Exception) {
+                        LogUtil.e(e, "配置备份失败")
+                        ToastUtil.send("配置备份失败，请勿使用本次备份")
                     }
                 }
             }
@@ -101,13 +101,22 @@ fun OtherLayout(navController: NavHostController) {
     }
     LaunchedEffect(fileUri) {
         launch(IO) {
-            fileUri?.let {
-                val backupTmpFile = File(Config.mmkvDir, "tmp.zip")
-                FileUtil.saveFile(it, backupTmpFile)
-                FileUtil.restoreBackupConfig(backupTmpFile, Config.mmkvDir)
-                backupTmpFile.delete()
-                fileUri = null
-                showRestoreRestartDialog = true
+            fileUri?.let { uri ->
+                try {
+                    val tmp = File.createTempFile("xa-restore-", ".zip", hostContext.cacheDir)
+                    try {
+                        FileUtil.saveFile(uri, tmp)
+                        FileUtil.restoreBackupConfig(tmp, Config.mmkvDir)
+                        showRestoreRestartDialog = true
+                    } finally {
+                        tmp.delete()
+                    }
+                } catch (e: Exception) {
+                    LogUtil.e(e, "配置恢复失败")
+                    ToastUtil.send("配置恢复失败，请查看日志")
+                } finally {
+                    fileUri = null
+                }
             }
         }
     }
@@ -157,7 +166,7 @@ fun OtherLayout(navController: NavHostController) {
                 )
             }
             item {
-                val checked = remember { mutableStateOf(ConfUnit.enableTaskNotification) }
+                val checked = remember { mutableStateOf(ConfUnit.enableTaskExceptionNotification) }
                 LineSwitch(
                     title = "任务异常通知",
                     desc = "当任务执行异常时提示用户，一次性通知",

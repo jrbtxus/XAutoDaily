@@ -152,14 +152,16 @@ class MainActivity : ComponentActivity() {
             return false
         }
 
-        fun peekUserService(): Boolean {
+        fun peekUserService(): Boolean = peekUserServiceStatus() == 0
+
+        // 停止确认需要原始状态；查询异常不等于后台服务已经退出。
+        fun peekUserServiceStatus(): Int? =
             try {
-                return Shizuku.peekUserService(userServiceArgs, userServiceConnection) == 0
+                Shizuku.peekUserService(userServiceArgs, userServiceConnection)
             } catch (e: Throwable) {
                 Log.e("XALog", e.stackTraceToString())
+                null
             }
-            return false
-        }
     }
 
 
@@ -189,7 +191,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun ShizukuCard() {
+fun ShizukuCard(keepAlive: Boolean, stopping: Boolean, stopError: String?, onStop: () -> Unit) {
 
     Row(
         modifier = Modifier
@@ -207,22 +209,17 @@ fun ShizukuCard() {
                     }
                     return@clickable
                 }
-                val keepAlive = xaApp.prefs.getBoolean("KeepAlive", false)
-                if (!keepAlive) {
-                    Toast
-                        .makeText(xaApp, "未启用保活，无需启动守护进程", Toast.LENGTH_SHORT)
-                        .show()
+                if (stopping) return@clickable
+                // 重新进入页面时旧布尔缓存可能不准确，关闭状态仍允许直接复核停止。
+                if (!keepAlive || MainActivity.shizukuDaemonRunning || stopError != null) {
+                    if (ShizukuApi.isPermissionGranted) onStop()
                     return@clickable
                 }
-                if (!MainActivity.shizukuDaemonRunning) {
-                    bindUserService()
-                    startPeekRunnable()
-                    Toast
-                        .makeText(xaApp, "正在启动守护进程，请稍后", Toast.LENGTH_SHORT)
-                        .show()
-                } else {
-                    MainActivity.unbindUserService()
-                }
+                bindUserService()
+                startPeekRunnable()
+                Toast
+                    .makeText(xaApp, "正在启动守护进程，请稍后", Toast.LENGTH_SHORT)
+                    .show()
             }
             .padding(24.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -249,14 +246,13 @@ fun ShizukuCard() {
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(text = "Shizuku Api Version: ${Shizuku.getVersion()}")
-                if (!MainActivity.shizukuDaemonRunning) {
-                    if (MainActivity.shizukuErrInfo.isNotEmpty()) {
-                        Text(text = "守护进程启动失败: ${MainActivity.shizukuErrInfo}", color = Color.Red)
-                    } else {
-                        Text(text = "守护进程未在运行，点击运行", color = Color.Red)
-                    }
-                } else {
-                    Text(text = "守护进程正在运行，点击停止运行", color = Color.Green)
+                when {
+                    stopping -> Text("正在确认守护进程是否已停止")
+                    stopError != null -> Text(stopError, color = Color.Red)
+                    MainActivity.shizukuDaemonRunning -> Text("守护进程正在运行，点击停止运行", color = Color.Green)
+                    !keepAlive -> Text("保活已关闭，点击确认停止")
+                    MainActivity.shizukuErrInfo.isNotEmpty() -> Text("守护进程启动失败: ${MainActivity.shizukuErrInfo}", color = Color.Red)
+                    else -> Text("守护进程未在运行，点击运行", color = Color.Red)
                 }
             }
         } else {
@@ -333,6 +329,42 @@ private fun SettingCard() {
 fun ModuleView() {
     ActivityView(title = "XAutoDaily") {
         var infoList by remember { mutableStateOf(listOf<String>()) }
+        val keepAliveChecked = remember { mutableStateOf(xaApp.prefs.getBoolean("KeepAlive", false)) }
+        var stopping by remember { mutableStateOf(false) }
+        var stopError by remember { mutableStateOf<String?>(null) }
+        val stopDaemon: () -> Unit = {
+            if (!stopping) {
+                stopping = true
+                val handler = MainActivity.handler
+                handler.removeCallbacks(MainActivity.peekServiceRunnable)
+                handler.post {
+                    // 与旧探测串行执行，取消它在上次检查结束时重新挂起的轮询。
+                    handler.removeCallbacks(MainActivity.peekServiceRunnable)
+                    if (MainActivity.peekUserServiceStatus() != -1) {
+                        MainActivity.unbindUserService()
+                    }
+                    handler.postDelayed({
+                        val status = MainActivity.peekUserServiceStatus()
+                        Handler(Looper.getMainLooper()).post {
+                            stopError = when {
+                                status == -1 -> {
+                                    MainActivity.shizukuDaemonRunning = false
+                                    MainActivity.shizukuErrInfo = ""
+                                    null
+                                }
+                                status != null && status >= 0 -> {
+                                    MainActivity.shizukuDaemonRunning = true
+                                    "守护进程仍在运行，点击重试停止"
+                                }
+                                else -> "无法确认守护进程已停止，点击重试"
+                            }
+                            stopping = false
+                            Toast.makeText(xaApp, stopError ?: "守护进程已停止", Toast.LENGTH_SHORT).show()
+                        }
+                    }, 500)
+                }
+            }
+        }
         LaunchedEffect(ShizukuApi.isPermissionGranted) {
             infoList = if (!ShizukuApi.isPermissionGranted) {
                 if (ShizukuApi.binderAvailable) {
@@ -353,7 +385,7 @@ fun ModuleView() {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
-                ShizukuCard()
+                ShizukuCard(keepAliveChecked.value, stopping, stopError, stopDaemon)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 item {
@@ -378,9 +410,6 @@ fun ModuleView() {
                 }
             }
             item {
-                val keepAliveChecked = remember {
-                    mutableStateOf(xaApp.prefs.getBoolean("KeepAlive", false))
-                }
                 val qqKeepAlive = remember {
                     mutableStateOf(xaApp.prefs.getBoolean("QKeepAlive", false))
                 }
@@ -416,12 +445,13 @@ fun ModuleView() {
                         checked = keepAliveChecked,
                         title = "是否启用shizuku保活机制",
                         desc = "通过shizuku运行一个service，当监测到qq/tim被杀死后重新拉起进程",
-                        enabled = ShizukuApi.isPermissionGranted,
+                        enabled = ShizukuApi.isPermissionGranted && !stopping,
                         onChange = {
                             keepAliveChecked.value = it
                             xaApp.prefs.edit()
                                 .putBoolean("KeepAlive", it)
                                 .apply()
+                            if (!it) stopDaemon()
                         },
                         otherInfoList = infoList
                     )

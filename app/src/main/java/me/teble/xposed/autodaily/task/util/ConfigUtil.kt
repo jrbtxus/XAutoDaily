@@ -36,7 +36,6 @@ object ConfigUtil {
 
     private val confDir = File(hostContext.filesDir, "xa_conf")
     private val MIN_APP_VERSION_REG = Pattern.compile("minAppVersion:\\s+(\\d+)")
-    private val CONFIG_VERSION_REG = Pattern.compile("version:\\s+(\\d+)")
 
     private val lock = ReentrantLock()
     private var _conf: TaskProperties? = null
@@ -65,59 +64,27 @@ object ConfigUtil {
     }
 
     fun checkUpdate(showToast: Boolean): Boolean {
-        val info = fetchMeta()
-        info?.let {
-            val currConfVer = loadSaveConf().version
-            if (currConfVer < info.config.version) {
-                if (BuildConfig.VERSION_CODE >= info.config.needAppVersion) {
-                    updateConfig(showToast)
-                } else {
-//                    XANotification.notify("插件版本过低，无法应用最新配置，推荐更新插件")
-                }
-            }
-            if (BuildConfig.VERSION_CODE < info.app.versionCode) {
-                if (showToast) {
-                    ToastUtil.send("插件版本存在更新")
-                }
-                return true
-            }
-        }
-        if (showToast) {
-            ToastUtil.send("当前插件与配置均是最新版本")
-        }
-        return false
+        val state = checkUpdates(fetchMeta(), BuildConfig.VERSION_CODE, { loadSaveConf().version }, ::updateConfig)
+        if (showToast) ToastUtil.send(state.message)
+        // 返回值只控制插件更新弹窗，不能用于表示配置更新结果。
+        return state.appAvailable
     }
 
-    private fun updateConfig(showToast: Boolean): Boolean {
+    private fun updateConfig(expectedVersion: Int): Boolean {
         try {
             val encRes = RepoFileLoader.load(FileEnum.CONF) ?: return false
-            val res = decodeConfStr(encRes)
-            res ?: let {
-                LogUtil.w("配置文件获取失败")
+            // 完整解析成功且版本达到本次公告值才落盘，避免旧镜像覆盖或误报已更新。
+            val candidate = loadConf(encRes) ?: return false
+            if (candidate.minAppVersion > BuildConfig.VERSION_CODE) return false
+            if (candidate.version < expectedVersion || candidate.version <= loadSaveConf().version) {
+                LogUtil.w("配置版本未达到更新要求：${candidate.version}，预期 $expectedVersion")
                 return false
             }
-            val minAppVersion = ReUtil.getGroup1(MIN_APP_VERSION_REG, res).toInt()
-            val confVersion = ReUtil.getGroup1(CONFIG_VERSION_REG, res).toInt()
-            if (minAppVersion > BuildConfig.VERSION_CODE) {
-                if (showToast) {
-                    ToastUtil.send("插件版本号低于${minAppVersion}，无法使用v${confVersion}版本的配置", true)
-                }
-                LogUtil.i("插件版本号低于${minAppVersion}，无法使用v${confVersion}版本的配置")
-                return false
-            }
-            if (confVersion <= loadSaveConf().version) {
-                if (showToast) {
-                    ToastUtil.send("当前配置已是最新，无需更新")
-                }
-                return false
-            }
-            saveConfFile(encRes, confVersion)
+            if (!saveConfFile(encRes, candidate.version)) return false
             ConfUnit.needShowUpdateLog = true
-            ToastUtil.send("配置文件更新完毕，如有选项更新，请前往配置目录进行勾选")
             return true
         } catch (e: Exception) {
             LogUtil.e(e)
-            ToastUtil.send("更新配置文件失败，详情请看日志")
             return false
         }
     }
@@ -134,7 +101,10 @@ object ConfigUtil {
 
     private fun saveConfFile(encConfStr: String, configVersion: Int): Boolean {
         xaConfig.putString("xa_conf", encConfStr)
-        // clear cache
+        if (xaConfig.getString("xa_conf") != encConfStr) {
+            LogUtil.w("配置 v$configVersion 写入后校验失败")
+            return false
+        }
         _conf = null
         LogUtil.d("clear conf cache")
         return true
@@ -233,9 +203,10 @@ object ConfigUtil {
         }.onFailure {
             LogUtil.e(it, "解析meta失败：")
         }.getOrNull()
-        metaInfoCache = meta
-        lastFetchTime = System.currentTimeMillis()
-        return meta
+        return acceptMetadata(meta) {
+            metaInfoCache = it
+            lastFetchTime = System.currentTimeMillis()
+        }
     }
 
     fun checkExecuteTask(task: Task): Boolean {

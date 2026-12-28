@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.view.View
 import com.github.kyuubiran.ezxhelper.utils.findMethod
 import com.github.kyuubiran.ezxhelper.utils.hookAfter
 import kotlinx.coroutines.CoroutineScope
@@ -45,7 +46,6 @@ import me.teble.xposed.autodaily.utils.getArtApexVersion
 import me.teble.xposed.autodaily.utils.getModulePath
 import java.io.File
 import java.io.RandomAccessFile
-import java.nio.channels.FileLock
 
 class SplashActivityHook : BaseHook() {
 
@@ -67,11 +67,11 @@ class SplashActivityHook : BaseHook() {
                     val file = File(daemonDir, ".init_service")
                     if (file.exists()) {
                         runCatching {
-                            val accessFile = RandomAccessFile(file, "rw")
-                            val lock = accessFile.channel.tryLock()
-                            lock?.let {
+                            // 只在检测时持锁，不让提示框的生命周期阻塞服务重新启动。
+                            val idle = RandomAccessFile(file, "rw").use { it.channel.tryLock() != null }
+                            if (idle) {
                                 LogUtil.d("获取文件锁成功，守护进程未在运行？")
-                                context.openJumpModuleDialog(lock, file)
+                                context.openJumpModuleDialog(file)
                             }
                         }.onFailure { LogUtil.e(it, "try lock fail: ") }
                     }
@@ -217,75 +217,73 @@ suspend fun Activity.openAppUpdateDialog() {
     }
 }
 
-private lateinit var configUpdateDialog: AlertDialog
-private var configVer = 0
+/** 只在主线程持有当前页面正在展示的对话框，页面销毁后不复用其上下文。 */
+private class PageDialog {
+    private var current: AlertDialog? = null
+    private var version = 0
+
+    fun show(owner: Activity, key: Int = 0, build: AlertDialog.Builder.() -> Unit) {
+        if (owner.isFinishing || owner.isDestroyed) return
+        val previous = current
+        if (previous != null && previous.ownerActivity === owner && previous.isShowing && version == key) return
+        previous?.dismiss()
+        val dialog = AlertDialog.Builder(owner, 5).apply(build).create()
+        dialog.setOwnerActivity(owner)
+        val decor = owner.window.decorView
+        val listener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) = Unit
+            override fun onViewDetachedFromWindow(view: View) = dialog.dismiss()
+        }
+        dialog.setOnDismissListener {
+            decor.removeOnAttachStateChangeListener(listener)
+            if (current === dialog) current = null
+        }
+        dialog.show()
+        decor.addOnAttachStateChangeListener(listener)
+        version = key
+        current = dialog
+    }
+}
+
+private val configUpdateDialog = PageDialog()
+private val jumpModuleDialog = PageDialog()
 
 suspend fun Activity.openConfigUpdateLog() {
-    withContext(Dispatchers.IO) {
-        var builder: AlertDialog.Builder? = null
-        val conf = loadSaveConf()
-        if (conf.version != configVer) {
-            configVer = conf.version
-            builder = AlertDialog.Builder(this@openConfigUpdateLog, 5).apply {
-                setTitle("配置更新日志")
-                val updateLog = buildList {
-                    conf.updateLogs.forEach {
-                        add("v${it.version}:\n${it.desc}")
-                    }
-                }.reversed().toTypedArray()
-                setCancelable(false)
-                setItems(updateLog, null)
-                setNegativeButton("确定") { _, _ ->
-                    ConfUnit.needShowUpdateLog = false
-                }
-                setPositiveButton("前往配置") { _, _ ->
-                    val intent = Intent(context, ModuleActivity::class.java)
-                    ConfUnit.needShowUpdateLog = false
-                    context.startActivity(intent)
-                }
+    val conf = withContext(Dispatchers.IO) { loadSaveConf() }
+    withContext(Dispatchers.Main) {
+        configUpdateDialog.show(this@openConfigUpdateLog, conf.version) {
+            setTitle("配置更新日志")
+            val updateLog = conf.updateLogs.asReversed().map { "v${it.version}:\n${it.desc}" }.toTypedArray()
+            setCancelable(false)
+            setItems(updateLog, null)
+            setNegativeButton("确定") { _, _ ->
+                ConfUnit.needShowUpdateLog = false
             }
-        }
-        withContext(Dispatchers.Main) {
-            builder?.let {
-                configUpdateDialog = it.create()
-            }
-            if (!configUpdateDialog.isShowing && !isFinishing) {
-                configUpdateDialog.show()
+            setPositiveButton("前往配置") { _, _ ->
+                ConfUnit.needShowUpdateLog = false
+                context.startActivity(Intent(context, ModuleActivity::class.java))
             }
         }
     }
 }
 
-
-private lateinit var jumpModuleDialog: AlertDialog
-suspend fun Activity.openJumpModuleDialog(lock: FileLock, file: File) {
-    withContext(Dispatchers.IO) {
-        var builder: AlertDialog.Builder? = null
-        val isInitialized = ::jumpModuleDialog.isInitialized
-        if (!isInitialized) {
-            builder = AlertDialog.Builder(this@openJumpModuleDialog, 5).apply {
-                setTitle("守护进程提示")
-                setMessage("检测到守护进程异常退出，是否前往模块启动？")
-                setNegativeButton("我不需要") { _, _ ->
-                    runCatching {
-                        lock.release()
-                        file.delete()
+suspend fun Activity.openJumpModuleDialog(file: File) {
+    withContext(Dispatchers.Main) {
+        jumpModuleDialog.show(this@openJumpModuleDialog) {
+            setTitle("守护进程提示")
+            setMessage("检测到守护进程异常退出，是否前往模块启动？")
+            setNegativeButton("我不需要") { _, _ ->
+                runCatching {
+                    // 等用户选择期间服务可能已重新运行，不能删除正被占用的标记。
+                    if (file.exists()) RandomAccessFile(file, "rw").use {
+                        if (it.channel.tryLock() != null) file.delete()
                     }
-                }
-                setPositiveButton("前往模块") { _, _ ->
-                    val intent = Intent().apply {
-                        component = ComponentName(PACKAGE_NAME_SELF, MainActivity::class.java.name)
-                    }
-                    context.startActivity(intent)
-                }
+                }.onFailure { LogUtil.e(it, "清理守护提示失败") }
             }
-        }
-        withContext(Dispatchers.Main) {
-            if (!isInitialized) {
-                configUpdateDialog = builder!!.create()
-            }
-            if (!configUpdateDialog.isShowing && !isFinishing) {
-                configUpdateDialog.show()
+            setPositiveButton("前往模块") { _, _ ->
+                context.startActivity(Intent().apply {
+                    component = ComponentName(PACKAGE_NAME_SELF, MainActivity::class.java.name)
+                })
             }
         }
     }
