@@ -210,14 +210,9 @@ fun ShizukuCard(keepAlive: Boolean, stopping: Boolean, stopError: String?, onSto
                     return@clickable
                 }
                 if (stopping) return@clickable
-                if (MainActivity.shizukuDaemonRunning || stopError != null) {
-                    onStop()
-                    return@clickable
-                }
-                if (!keepAlive) {
-                    Toast
-                        .makeText(xaApp, "未启用保活，无需启动守护进程", Toast.LENGTH_SHORT)
-                        .show()
+                // 重新进入页面时旧布尔缓存可能不准确，关闭状态仍允许直接复核停止。
+                if (!keepAlive || MainActivity.shizukuDaemonRunning || stopError != null) {
+                    if (ShizukuApi.isPermissionGranted) onStop()
                     return@clickable
                 }
                 bindUserService()
@@ -255,7 +250,7 @@ fun ShizukuCard(keepAlive: Boolean, stopping: Boolean, stopError: String?, onSto
                     stopping -> Text("正在确认守护进程是否已停止")
                     stopError != null -> Text(stopError, color = Color.Red)
                     MainActivity.shizukuDaemonRunning -> Text("守护进程正在运行，点击停止运行", color = Color.Green)
-                    !keepAlive -> Text("保活已关闭")
+                    !keepAlive -> Text("保活已关闭，点击确认停止")
                     MainActivity.shizukuErrInfo.isNotEmpty() -> Text("守护进程启动失败: ${MainActivity.shizukuErrInfo}", color = Color.Red)
                     else -> Text("守护进程未在运行，点击运行", color = Color.Red)
                 }
@@ -345,7 +340,9 @@ fun ModuleView() {
                 handler.post {
                     // 与旧探测串行执行，取消它在上次检查结束时重新挂起的轮询。
                     handler.removeCallbacks(MainActivity.peekServiceRunnable)
-                    MainActivity.unbindUserService()
+                    if (MainActivity.peekUserServiceStatus() != -1) {
+                        MainActivity.unbindUserService()
+                    }
                     handler.postDelayed({
                         val status = MainActivity.peekUserServiceStatus()
                         Handler(Looper.getMainLooper()).post {
