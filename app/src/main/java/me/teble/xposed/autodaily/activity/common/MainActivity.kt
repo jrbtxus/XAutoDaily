@@ -44,7 +44,9 @@ import me.teble.xposed.autodaily.hook.JumpActivityHook
 import me.teble.xposed.autodaily.hook.enums.QQTypeEnum
 import me.teble.xposed.autodaily.shizuku.ShizukuApi
 import me.teble.xposed.autodaily.shizuku.ShizukuConf
+import me.teble.xposed.autodaily.shizuku.ShizukuServiceState
 import me.teble.xposed.autodaily.shizuku.UserService
+import me.teble.xposed.autodaily.shizuku.shizukuServiceState
 import me.teble.xposed.autodaily.ui.ActivityView
 import me.teble.xposed.autodaily.ui.LineCheckBox
 import me.teble.xposed.autodaily.ui.LineSwitch
@@ -80,10 +82,14 @@ class MainActivity : ComponentActivity() {
 
         val peekServiceRunnable = object : Runnable {
             override fun run() {
-                shizukuDaemonRunning = peekUserService()
-                if (shizukuDaemonRunning) {
-                    bindUserService()
-                    return
+                when (shizukuServiceState(peekUserServiceStatus())) {
+                    ShizukuServiceState.RUNNING -> {
+                        shizukuDaemonRunning = true
+                        bindUserService()
+                        return
+                    }
+                    ShizukuServiceState.STOPPED -> shizukuDaemonRunning = false
+                    ShizukuServiceState.UNKNOWN -> Unit
                 }
                 handler.postDelayed(this, 500)
             }
@@ -152,7 +158,8 @@ class MainActivity : ComponentActivity() {
             return false
         }
 
-        fun peekUserService(): Boolean = peekUserServiceStatus() == 0
+        fun peekUserService(): Boolean =
+            shizukuServiceState(peekUserServiceStatus()) == ShizukuServiceState.RUNNING
 
         // 停止确认需要原始状态；查询异常不等于后台服务已经退出。
         fun peekUserServiceStatus(): Int? =
@@ -340,23 +347,23 @@ fun ModuleView() {
                 handler.post {
                     // 与旧探测串行执行，取消它在上次检查结束时重新挂起的轮询。
                     handler.removeCallbacks(MainActivity.peekServiceRunnable)
-                    if (MainActivity.peekUserServiceStatus() != -1) {
+                    if (shizukuServiceState(MainActivity.peekUserServiceStatus()) != ShizukuServiceState.STOPPED) {
                         MainActivity.unbindUserService()
                     }
                     handler.postDelayed({
-                        val status = MainActivity.peekUserServiceStatus()
+                        val state = shizukuServiceState(MainActivity.peekUserServiceStatus())
                         Handler(Looper.getMainLooper()).post {
-                            stopError = when {
-                                status == -1 -> {
+                            stopError = when (state) {
+                                ShizukuServiceState.STOPPED -> {
                                     MainActivity.shizukuDaemonRunning = false
                                     MainActivity.shizukuErrInfo = ""
                                     null
                                 }
-                                status != null && status >= 0 -> {
+                                ShizukuServiceState.RUNNING -> {
                                     MainActivity.shizukuDaemonRunning = true
                                     "守护进程仍在运行，点击重试停止"
                                 }
-                                else -> "无法确认守护进程已停止，点击重试"
+                                ShizukuServiceState.UNKNOWN -> "无法确认守护进程已停止，点击重试"
                             }
                             stopping = false
                             Toast.makeText(xaApp, stopError ?: "守护进程已停止", Toast.LENGTH_SHORT).show()
