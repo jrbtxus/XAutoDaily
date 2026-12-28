@@ -13,6 +13,7 @@ import me.teble.xposed.autodaily.task.util.TaskUtil
 import me.teble.xposed.autodaily.task.util.formatDate
 import me.teble.xposed.autodaily.ui.ConfUnit
 import me.teble.xposed.autodaily.ui.errInfo
+import me.teble.xposed.autodaily.ui.refreshErrors
 import me.teble.xposed.autodaily.utils.LogUtil
 import me.teble.xposed.autodaily.utils.TimeUtil
 import java.io.InterruptedIOException
@@ -20,7 +21,6 @@ import java.net.ConnectException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
-import java.util.Date
 import javax.net.ssl.SSLHandshakeException
 
 class GroupTaskFilterChain(
@@ -57,8 +57,7 @@ class GroupTaskFilterChain(
         } else {
             val reqType = ReqType.getType(taskGroup.type.split("|").first())
             for (task in taskList) {
-                val taskException = task.errInfo
-                if (taskException.count >= 3) {
+                if (task.refreshErrors(TimeUtil.getCNDate().formatDate()).isPaused) {
                     LogUtil.i("任务${task.id}执行错误次数超过3次，本次启动暂停执行")
                     continue
                 }
@@ -78,10 +77,13 @@ class GroupTaskFilterChain(
                         }
                         else -> {
                             LogUtil.e(e, "执行任务 ${task.id} 异常: ")
+                            // 请求可能跨过午夜，按异常发生时的北京日期重新取计数。
+                            val today = TimeUtil.getCNDate().formatDate()
+                            val taskException = task.refreshErrors(today)
                             taskException.count++
-                            taskException.dateStr = Date(TimeUtil.localTimeMillis()).formatDate()
+                            taskException.dateStr = today
                             task.errInfo = taskException
-                            if (taskException.count >= 3 && ConfUnit.enableTaskExceptionNotification) {
+                            if (taskException.isPaused && ConfUnit.enableTaskExceptionNotification) {
                                 XANotification.notify("任务${task.id}执行异常，本次启动跳过执行")
                             }
                         }

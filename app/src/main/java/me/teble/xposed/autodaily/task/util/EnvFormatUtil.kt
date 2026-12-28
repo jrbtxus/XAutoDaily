@@ -1,7 +1,6 @@
 package me.teble.xposed.autodaily.task.util
 
 import cn.hutool.core.codec.Base64
-import cn.hutool.core.date.DateUtil
 import cn.hutool.core.net.URLDecoder
 import cn.hutool.core.net.URLEncodeUtil
 import cn.hutool.core.util.ReUtil
@@ -179,8 +178,8 @@ object EnvFormatUtil {
         val argName = if (splitIdx == -1) argField else argField.substring(0, splitIdx)
         val defaultValue = if (splitIdx == -1) null else argField.substring(splitIdx + 1)
         val res = when (argName) {
-            "week_day_index" -> buildString { append((DateUtil.dayOfWeek(TimeUtil.getCNDate()) + 5) % 7) }
-            "week_day" -> buildString { append((DateUtil.dayOfWeek(TimeUtil.getCNDate()) + 5) % 7 + 1) }
+            "week_day_index" -> (TimeUtil.getCNDate().toLocalDateTime().dayOfWeek.value - 1).toString()
+            "week_day" -> TimeUtil.getCNDate().toLocalDateTime().dayOfWeek.value.toString()
             "random" -> CalculationUtil.getRandom().toString()
             "microsecond" -> CalculationUtil.getMicrosecondTime().toString()
             "second" -> CalculationUtil.getSecondTime().toString()

@@ -3,15 +3,24 @@
 import com.android.build.api.artifact.ArtifactTransformationRequest
 import com.android.build.api.artifact.SingleArtifact
 import com.android.build.api.variant.BuiltArtifact
+import com.android.build.gradle.internal.services.getAapt2Executable
+import com.android.build.gradle.internal.tasks.OptimizeResourcesTask
 import org.gradle.internal.os.OperatingSystem
 import java.io.ByteArrayOutputStream
+import java.nio.file.Files
 import java.nio.file.Paths
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.PrivateKey
 import java.text.SimpleDateFormat
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import java.util.Properties
+import java.util.zip.ZipFile
 
 fun findInPath(executable: String): String? {
     val pathEnv = System.getenv("PATH")
@@ -29,8 +38,46 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
     id("org.jetbrains.kotlin.plugin.compose")
 }
-val signingPropFile = File(projectDir, "signing.properties")
-val performSigning = signingPropFile.exists()
+// 固定的 JNI 校验目标，不能按本机签名动态改写。
+val moduleSignatureMd5 = "9079A57C08651EE56CBDDE1239F64DC1"
+val signingPropFile = file("signing.properties")
+val signingProperties = runCatching {
+    Properties().apply { signingPropFile.reader().use { load(it) } }
+}.getOrNull()
+val missingSigningFields = listOf("storeFilePath", "storePassword", "keyAlias", "keyPassword")
+    .filter { signingProperties?.getProperty(it).isNullOrBlank() }
+val signingStore = signingProperties?.getProperty("storeFilePath")?.let { projectDir.resolve(it) }
+
+val verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
+    group = "verification"
+    description = "检查发布专签及其与原生库固定证书指纹的一致性"
+    doLast {
+        val props = signingProperties ?: throw GradleException("发布专签缺失或无法读取：app/signing.properties")
+        if (missingSigningFields.isNotEmpty()) {
+            throw GradleException("发布专签配置缺少非空字段：${missingSigningFields.joinToString()}")
+        }
+        val store = signingStore?.takeIf { it.isFile && it.canRead() }
+            ?: throw GradleException("发布密钥库不存在或不可读，请检查 storeFilePath")
+        val alias = props.getProperty("keyAlias")
+        val keyStore = try {
+            KeyStore.getInstance(store, props.getProperty("storePassword").toCharArray())
+        } catch (_: Exception) {
+            throw GradleException("无法打开发布密钥库，请检查文件格式及 storePassword")
+        }
+        val cert = keyStore.getCertificate(alias)
+            ?: throw GradleException("发布密钥库中找不到证书，请检查 keyAlias")
+        val md5 = MessageDigest.getInstance("MD5").digest(cert.encoded)
+            .joinToString("") { "%02X".format(it) }
+        if (md5 != moduleSignatureMd5) {
+            throw GradleException("发布证书与原生库 MODULE_SIGNATURE 不匹配，拒绝构建")
+        }
+        val key = runCatching { keyStore.getKey(alias, props.getProperty("keyPassword").toCharArray()) }
+        if (key.getOrNull() !is PrivateKey) {
+            throw GradleException("无法读取发布私钥，请检查 keyAlias 和 keyPassword")
+        }
+        logger.lifecycle("发布专签预检通过，证书与原生库校验目标一致")
+    }
+}
 
 val appVerCode: Int by lazy {
     val versionCode = SimpleDateFormat("yyMMddHH", Locale.ENGLISH).format(Date())
@@ -87,33 +134,24 @@ android {
 
     signingConfigs {
         create("config") {
-            if (performSigning) {
-                val properties = Properties().apply {
-                    load(signingPropFile.reader())
-                }
-                storeFile = File(properties.getProperty("storeFilePath"))
-                storePassword = properties.getProperty("storePassword")
-                keyAlias = properties.getProperty("keyAlias")
-                keyPassword = properties.getProperty("keyPassword")
+            if (signingProperties != null && missingSigningFields.isEmpty()) {
+                storeFile = signingStore
+                storePassword = signingProperties.getProperty("storePassword")
+                keyAlias = signingProperties.getProperty("keyAlias")
+                keyPassword = signingProperties.getProperty("keyPassword")
             }
         }
     }
-
-    // 本地专签密钥（app/xautodaily-signing.jks，由 app/signing.properties 指定，debug/release 同一 config）
-    // 证书 MD5 = 9079A57C...；与 verify.h 的 MODULE_SIGNATURE 默认值一致。
-    val moduleSignatureMd5 = "9079A57C08651EE56CBDDE1239F64DC1"
 
     buildFeatures {
         prefab = true
     }
 
     buildTypes {
-        all {
-            signingConfig =
-                if (performSigning) signingConfigs.getByName("config")
-                else signingConfigs.getByName("debug")
-        }
         val debug by getting {
+            if (missingSigningFields.isEmpty() && signingStore?.isFile == true) {
+                signingConfig = signingConfigs.getByName("config")
+            }
             versionNameSuffix = ".$buildNum-debug"
             val debugFlags = arrayOf<String>(
                 "-DMODULE_SIGNATURE=$moduleSignatureMd5",
@@ -131,7 +169,8 @@ android {
                 }
             }
         }
-        val release by getting  {
+        val release by getting {
+            signingConfig = signingConfigs.getByName("config")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles("proguard-rules.pro")
@@ -284,6 +323,7 @@ configurations.all {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation(project(":dexkit"))
     implementation(project(":mmkv"))
     compileOnly(project(":stub"))
@@ -331,30 +371,42 @@ val restartQQ = task("restartQQ").doLast {
     }
 }
 
-val optimizeReleaseRes = task("optimizeReleaseRes").doLast {
-    val aapt2 = Paths.get(
-        project.android.sdkDirectory.path,
-        "build-tools", project.android.buildToolsVersion, "aapt2"
-    )
-    val zip = Paths.get(
-        project.buildDir.path, "intermediates",
-        "optimized_processed_res", "release", "resources-release-optimize.ap_"
-    )
-    val optimized = File("${zip}.opt")
-    val cmd = exec {
-        commandLine(aapt2, "optimize", "--collapse-resource-names", "-o", optimized, zip)
-        isIgnoreExitValue = true
-    }
-    if (cmd.exitValue == 0) {
-        delete(zip)
-        optimized.renameTo(zip.toFile())
+// 在 AGP 的资源任务完成后、产物交给打包任务前处理；复用其实际 AAPT2（含 override）和输出目录。
+tasks.withType<OptimizeResourcesTask>().configureEach {
+    if (name != "optimizeReleaseResources") return@configureEach
+    val skip = providers.gradleProperty("skipReleaseResOptimization").orNull?.toBooleanStrict() ?: false
+    inputs.property("skipReleaseResOptimization", skip)
+    doLast {
+        if (skip) {
+            logger.lifecycle("已明确跳过发布资源名称压缩（skipReleaseResOptimization=true）")
+            return@doLast
+        }
+        val tool = aapt2.getAapt2Executable().toFile()
+        val archives = optimizedProcessedRes.asFileTree.matching { include("**/*.ap_") }.files
+        if (archives.isEmpty()) throw GradleException("发布资源名称压缩失败：未找到 AGP 输出的资源包")
+        for (archive in archives) {
+            val tmp = Files.createTempFile(archive.parentFile.toPath(), archive.name, ".opt")
+            try {
+                exec { commandLine(tool, "optimize", "--collapse-resource-names", "-o", tmp, archive) }
+                ZipFile(tmp.toFile()).use {
+                    check(it.getEntry("resources.arsc") != null) { "优化结果缺少 resources.arsc" }
+                }
+                Files.move(tmp, archive.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+                logger.lifecycle("发布资源名称已压缩：${archive.name}（$tool）")
+            } catch (e: Exception) {
+                throw GradleException("发布资源名称压缩失败：${archive.name}（$tool）", e)
+            } finally {
+                Files.deleteIfExists(tmp)
+            }
+        }
     }
 }
-tasks.whenTaskAdded {
+tasks.register("optimizeReleaseRes") {
+    dependsOn("optimizeReleaseResources")
+}
+tasks.configureEach {
     when (name) {
-        "optimizeReleaseResources" -> {
-            finalizedBy(optimizeReleaseRes)
-        }
+        "preReleaseBuild", "validateSigningRelease" -> dependsOn(verifyReleaseSigning)
         "installDebug" -> {
             finalizedBy(restartQQ)
         }

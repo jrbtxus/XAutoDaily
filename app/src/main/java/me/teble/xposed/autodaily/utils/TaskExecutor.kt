@@ -17,11 +17,8 @@ import me.teble.xposed.autodaily.task.filter.GroupTaskFilterChain
 import me.teble.xposed.autodaily.task.model.TaskGroup
 import me.teble.xposed.autodaily.task.model.TaskProperties
 import me.teble.xposed.autodaily.task.util.ConfigUtil
-import me.teble.xposed.autodaily.task.util.formatDate
+import me.teble.xposed.autodaily.task.util.TASK_SCAN_CRON
 import me.teble.xposed.autodaily.ui.ConfUnit
-import me.teble.xposed.autodaily.ui.TaskErrorInfo
-import me.teble.xposed.autodaily.ui.errInfo
-import me.teble.xposed.autodaily.ui.retryCount
 import java.time.LocalDateTime
 import java.util.TimeZone
 import java.util.concurrent.CompletableFuture.runAsync
@@ -84,20 +81,10 @@ object TaskExecutor {
     private suspend fun executorTask(conf: TaskProperties) {
         val executeTime = System.currentTimeMillis()
         val needExecGroups = mutableListOf<TaskGroup>()
-        val currDateStr = TimeUtil.getCNDate().formatDate()
         lock.withLock {
             for (group in conf.taskGroups) {
                 for (task in group.tasks) {
-                    val taskException = task.errInfo
-                    // 重置历史异常数据
-                    if (taskException.dateStr.isNotEmpty() && taskException.dateStr != currDateStr) {
-                        if (task.retryCount != 0) {
-                            LogUtil.d("重置任务${task.id}历史异常数据")
-                            task.retryCount = 0
-                            task.errInfo = TaskErrorInfo()
-                        }
-                    }
-                    if (ConfigUtil.checkExecuteTask(task) && task.errInfo.count < 3) {
+                    if (ConfigUtil.checkExecuteTask(task)) {
                         if (!runtimeTasks.contains(group)) {
                             needExecGroups.add(group)
                         }
@@ -173,7 +160,7 @@ object TaskExecutor {
             LogUtil.i("任务调度器启动成功")
             CronUtil.schedule(
                 "task_timer",
-                "0 */10 * * * *"
+                TASK_SCAN_CRON
             ) {
                 handler.sendEmptyMessage(AUTO_EXEC)
             }

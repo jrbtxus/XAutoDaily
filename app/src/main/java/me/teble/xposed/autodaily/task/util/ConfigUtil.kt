@@ -7,8 +7,6 @@ import me.teble.xposed.autodaily.BuildConfig
 import me.teble.xposed.autodaily.hook.base.hostContext
 import me.teble.xposed.autodaily.hook.config.Config.xaConfig
 import me.teble.xposed.autodaily.hook.utils.ToastUtil
-import me.teble.xposed.autodaily.task.cron.pattent.CronPattern
-import me.teble.xposed.autodaily.task.cron.pattent.CronPatternUtil
 import me.teble.xposed.autodaily.task.model.MetaInfo
 import me.teble.xposed.autodaily.task.model.Task
 import me.teble.xposed.autodaily.task.model.TaskProperties
@@ -18,11 +16,11 @@ import me.teble.xposed.autodaily.ui.ConfUnit.metaInfoCache
 import me.teble.xposed.autodaily.ui.enable
 import me.teble.xposed.autodaily.ui.lastExecTime
 import me.teble.xposed.autodaily.ui.nextShouldExecTime
+import me.teble.xposed.autodaily.ui.refreshErrors
 import me.teble.xposed.autodaily.utils.*
 import java.io.File
 import java.security.KeyFactory
 import java.security.spec.X509EncodedKeySpec
-import java.util.*
 import java.util.concurrent.locks.ReentrantLock
 import java.util.regex.Pattern
 import javax.crypto.Cipher
@@ -215,7 +213,7 @@ object ConfigUtil {
     fun getCurrentExecTaskNum(): Int {
         var num = 0
         val conf = loadSaveConf()
-        val nowStr = TimeUtil.getCNDate().format().substring(0, 10)
+        val nowStr = TimeUtil.getCNDate().formatDate()
         conf.taskGroups.forEach { taskGroup ->
             taskGroup.tasks.forEach { task ->
                 val time = task.lastExecTime ?: ""
@@ -240,43 +238,13 @@ object ConfigUtil {
         return meta
     }
 
-    /** 临近触发阈值：距下次执行时间小于该值时，不进行「首次执行补偿」，等真正的 cron 时刻 */
-    private const val IMMINENT_TRIGGER_MS = 60 * 1000L
-
     fun checkExecuteTask(task: Task): Boolean {
-        val enabled = task.enable
-        if (!enabled) {
-            return false
-        }
-        // 获取上次执行任务时间
-        val lastExecTime = parseDate(task.lastExecTime)
-        // 不保证一定在有效时间内执行
+        if (!task.enable) return false
         val now = TimeUtil.getCNDate()
-        val nextShouldExecTime =
-            task.nextShouldExecTime ?: let {
-                val realCron = TaskUtil.getRealCron(task)
-                ///////////////////////////////////////////////////////////////////////////////////////
-                val currDate = Date(TimeUtil.cnTimeMillis() / 1000 * 1000 + 1000)
-                val time = CronPatternUtil.nextDateAfter(
-                    TimeZone.getTimeZone("GMT+8"),
-                    CronPattern(realCron),
-                    currDate,
-                    true)!!
-                task.nextShouldExecTime = Date(time.time + TimeUtil.offsetTime).format()
-                Date(time.time + TimeUtil.offsetTime).format()
-            }
-        lastExecTime ?: let {
-            // 第一次执行任务：如果下次执行时间不在当天（今天漏跑），立即补跑。
-            // 但若下次执行时间已临近（例如 0 点任务在午夜前启动），则不立即补跑，等真正的 cron 时刻。
-            val nextDate = parseDate(task.nextShouldExecTime)
-            val imminent = nextDate != null && (nextDate.time - now.time) < IMMINENT_TRIGGER_MS
-            if (task.nextShouldExecTime?.substring(0, 10) != now.format().substring(0, 10) && !imminent) {
-                return true
-            }
+        if (task.refreshErrors(now.formatDate()).isPaused) return false
+        val next = task.nextShouldExecTime ?: run {
+            checkNotNull(nextCronTime(TaskUtil.getRealCron(task), now)).also { task.nextShouldExecTime = it }
         }
-        if (nextShouldExecTime <= now.format()) {
-            return true
-        }
-        return false
+        return isTaskDue(now, task.lastExecTime, next)
     }
 }

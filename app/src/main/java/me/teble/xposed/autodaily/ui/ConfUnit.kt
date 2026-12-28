@@ -140,6 +140,17 @@ var Task.retryCount: Int
     get() = accountConfig.getInt("${this.id}#${RETRY_COUNT}", 0)
     set(value) = accountConfig.putInt("${this.id}#${RETRY_COUNT}", value)
 
+/** 普通扫描只清理跨日记录；仅启动恢复允许消耗当天的重试额度。 */
+internal fun Task.refreshErrors(today: String, retryLimit: Int = 0): TaskErrorInfo {
+    val current = errInfo
+    if (current.dateStr.isEmpty() && !current.isPaused) return current
+    val retries = retryCount
+    val updated = current.resetIfNeeded(today, retries, retryLimit) ?: return current
+    retryCount = updated.second
+    errInfo = updated.first
+    return updated.first
+}
+
 fun Task.reset() {
     this.lastExecTime = null
     this.lastExecMsg = null
@@ -183,6 +194,14 @@ data class TaskErrorInfo(
     var dateStr: String = "",
     var count: Int = 0
 ) {
+    val isPaused: Boolean get() = count >= 3
+
+    internal fun resetIfNeeded(today: String, retries: Int, retryLimit: Int = 0): Pair<TaskErrorInfo, Int>? = when {
+        dateStr.isNotEmpty() && dateStr != today -> TaskErrorInfo() to 0
+        // 同日恢复后保留日期，否则次日无法识别旧的重试数。
+        isPaused && retries < retryLimit -> TaskErrorInfo(today) to (retries + 1)
+        else -> null
+    }
 
     override fun toString(): String {
         return "${dateStr}|${count}"

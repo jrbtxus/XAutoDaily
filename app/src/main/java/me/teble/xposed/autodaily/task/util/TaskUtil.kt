@@ -7,8 +7,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import me.teble.xposed.autodaily.hook.config.Config.accountConfig
 import me.teble.xposed.autodaily.hook.utils.ToastUtil
 import me.teble.xposed.autodaily.ksonpath.read
-import me.teble.xposed.autodaily.task.cron.pattent.CronPattern
-import me.teble.xposed.autodaily.task.cron.pattent.CronPatternUtil
 import me.teble.xposed.autodaily.task.model.MsgExtract
 import me.teble.xposed.autodaily.task.model.RandomEnv
 import me.teble.xposed.autodaily.task.model.Task
@@ -29,8 +27,6 @@ import me.teble.xposed.autodaily.utils.LogUtil
 import me.teble.xposed.autodaily.utils.TimeUtil
 import me.teble.xposed.autodaily.utils.parse
 import me.teble.xposed.autodaily.utils.toJsonString
-import java.util.Date
-import java.util.TimeZone
 
 object TaskUtil {
 
@@ -85,13 +81,7 @@ object TaskUtil {
                     val now = TimeUtil.getCNDate()
                     task.lastExecTime = now.format()
                     val realCron = format(task.cron, null, env)
-                    val nextTime = CronPatternUtil.nextDateAfter(
-                        TimeZone.getTimeZone("GMT+8"),
-                        CronPattern(realCron),
-                        Date(TimeUtil.cnTimeMillis() / 1000 * 1000 + 1000),
-                        true
-                    )!!
-                    task.nextShouldExecTime = Date(nextTime.time + TimeUtil.offsetTime).format()
+                    task.nextShouldExecTime = checkNotNull(nextCronTime(realCron, now))
                     task.lastExecMsg = "不满足任务执行条件，跳过执行"
                 }
                 return true
@@ -136,13 +126,7 @@ object TaskUtil {
             val now = TimeUtil.getCNDate()
             task.lastExecTime = now.format()
             val realCron = format(task.cron, null, env)
-            val nextTime = CronPatternUtil.nextDateAfter(
-                TimeZone.getTimeZone("GMT+8"),
-                CronPattern(realCron),
-                Date(TimeUtil.cnTimeMillis() / 1000 * 1000 + 1000),
-                true
-            )!!
-            task.nextShouldExecTime = Date(nextTime.time + TimeUtil.offsetTime).format()
+            task.nextShouldExecTime = checkNotNull(nextCronTime(realCron, now))
             task.lastExecMsg =
                 if (status.reqCount == 1) {
                     if (status.successCount == 1) {
@@ -328,13 +312,7 @@ object TaskUtil {
     fun recalcNextShouldExecTime(task: Task) {
         if (task.cron == null || task.cron == "basic") return
         val realCron = getRealCron(task)
-        val nextTime = CronPatternUtil.nextDateAfter(
-            TimeZone.getTimeZone("GMT+8"),
-            CronPattern(realCron),
-            Date(TimeUtil.cnTimeMillis() / 1000 * 1000 + 1000),
-            true
-        ) ?: return
-        task.nextShouldExecTime = Date(nextTime.time + TimeUtil.offsetTime).format()
+        task.nextShouldExecTime = nextCronTime(realCron, TimeUtil.getCNDate()) ?: return
     }
 
     private fun getConfEnv(taskId: String, key: String): String? {

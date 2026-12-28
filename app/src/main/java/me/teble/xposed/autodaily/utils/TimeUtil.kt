@@ -6,9 +6,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.time.LocalDateTime
-import java.time.OffsetDateTime
 import java.time.ZoneId
-import java.time.ZonedDateTime
 import java.util.Date
 import java.util.concurrent.Executors
 
@@ -21,12 +19,6 @@ object TimeUtil {
         get() = timeDiff
 
     private val cnZoneId by lazy { ZoneId.of("+8") }
-
-    private val defaultZoneOffset get() = OffsetDateTime.now().offset
-
-    val offsetTime: Long
-        get() = (ZonedDateTime.now(cnZoneId).offset.totalSeconds -
-                ZonedDateTime.now(defaultZoneOffset).offset.totalSeconds) * 1000L
 
     /** 先用上次持久化的 cnTimeDiff 兜底，不必等网络；正式校时走 [init] */
     fun initCached() {
@@ -177,20 +169,10 @@ object TimeUtil {
         return time.millisecond
     }
 
-    private fun getLocalTime(): Long {
-        val time: LocalDateTime = LocalDateTime.now()
-        return time.toInstant(defaultZoneOffset).toEpochMilli()
-    }
-
     fun cnTimeMillis(): Long {
         return getCNTime() + diff
     }
 
-    fun localTimeMillis(): Long {
-        return getLocalTime() + diff
-    }
-
-    fun getCNDate(): Date {
-        return Date(localTimeMillis() + offsetTime)
-    }
+    // Date 始终保留校时后的真实时间戳；北京时区只用于格式化和日历计算。
+    fun getCNDate(): Date = Date(cnTimeMillis())
 }

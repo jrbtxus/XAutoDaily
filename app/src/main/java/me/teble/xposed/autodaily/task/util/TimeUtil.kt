@@ -1,9 +1,7 @@
 package me.teble.xposed.autodaily.task.util
 
-import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.LocalDateTime
-import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeFormatter.ISO_LOCAL_DATE
@@ -12,8 +10,7 @@ import java.time.format.DateTimeFormatterBuilder
 import java.util.*
 import java.util.regex.Pattern
 
-private val simpleDateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
-private val simpleDateTimeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
+private val cnOffset = ZoneOffset.ofHours(8)
 private val dateTimeFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
 private val regexTime = Pattern.compile("^(\\d{4}-\\d{2}-\\d{2}.\\d{2}:\\d{2}.*)$")
 
@@ -21,7 +18,7 @@ fun parseDateTime(resolver: String?): LocalDateTime? {
     if (resolver != null && regexTime.matcher(resolver).find()) {
         when {
             resolver.endsWith("Z") -> {
-                return LocalDateTime.ofInstant(Instant.parse(resolver), ZoneId.of("GMT+8"))
+                return LocalDateTime.ofInstant(Instant.parse(resolver), cnOffset)
             }
             resolver[10] == 'T' -> {
                 return LocalDateTime.parse(resolver, DateTimeFormatter.ISO_LOCAL_DATE_TIME)
@@ -49,16 +46,16 @@ fun LocalDateTime.format(): String =
     dateTimeFormat.format(this)
 
 fun Date.format(): String =
-    simpleDateTimeFormat.format(this)
+    toLocalDateTime().format()
 
 fun Date.formatDate(): String =
-    simpleDateFormat.format(this)
+    toLocalDateTime().toLocalDate().toString()
 
 fun LocalDateTime.toDate(): Date =
-    Date.from(this.atZone(ZoneId.of("GMT+8")).toInstant())
+    Date.from(toInstant(cnOffset))
 
 fun Date.toLocalDateTime(): LocalDateTime =
-    this.toInstant().atZone(ZoneId.of("GMT+8")).toLocalDateTime()
+    LocalDateTime.ofInstant(toInstant(), cnOffset)
 
 inline val LocalDateTime.timestamp: Int
     get() = this.toEpochSecond(ZoneOffset.of("+8")).toInt()
