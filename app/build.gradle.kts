@@ -324,6 +324,8 @@ configurations.all {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    // 本地回执测试使用仓库内的消息模型，正式应用仍只编译引用宿主接口。
+    testImplementation(project(":stub"))
     implementation(project(":dexkit"))
     implementation(project(":mmkv"))
     compileOnly(project(":stub"))
