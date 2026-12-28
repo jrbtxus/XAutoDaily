@@ -24,6 +24,7 @@ import me.teble.xposed.autodaily.ui.lastExecTime
 import me.teble.xposed.autodaily.ui.nextShouldExecTime
 import me.teble.xposed.autodaily.ui.taskExecStatus
 import me.teble.xposed.autodaily.utils.LogUtil
+import me.teble.xposed.autodaily.utils.TaskGroupRunner
 import me.teble.xposed.autodaily.utils.TimeUtil
 import me.teble.xposed.autodaily.utils.parse
 import me.teble.xposed.autodaily.utils.toJsonString
@@ -36,6 +37,7 @@ object TaskUtil {
         relayMap: Map<String, Task>,
         env: MutableMap<String, Any>
     ): Boolean {
+        TaskGroupRunner.checkCancelled()
         LogUtil.i("开始执行任务：${task.id}")
         val relays: List<Task> = task.relay?.let {
             mutableListOf<Task>().apply {
@@ -66,6 +68,7 @@ object TaskUtil {
         // 避免抢打卡等需要精确触发的场景被 delay 拖慢（首包延迟 1~2 秒）
         var firstRequest = true
         for (cnt in 0 until repeatNum) {
+            TaskGroupRunner.checkCancelled()
             // 执行依赖任务
             relays.forEach {
                 LogUtil.i("开始执行依赖任务列表: ${task.relay}")
@@ -98,6 +101,7 @@ object TaskUtil {
                 if (!firstRequest) {
                     Thread.sleep((task.delay * 1000).toLong())
                 }
+                TaskGroupRunner.checkCancelled()
                 firstRequest = false
                 val response = taskReqUtil.executor(requests[i])
                 val result = handleCallback(response, task, env)
@@ -291,28 +295,15 @@ object TaskUtil {
         }
     }
 
-    fun getRealCron(task: Task): String {
+    /** 编辑页可以传入尚未写入的有效值；正常扫描仍从任务配置读取。 */
+    fun getRealCron(task: Task, values: Map<String, String> = emptyMap()): String {
         val env = mutableMapOf<String, Any>()
         task.envs?.forEach {
-            val confValue = getConfEnv(task.id, it.name)
-            val defaultValue = format(it.default, env)
-            when (it.name) {
-                "hour", "minute" -> {
-                    env[it.name] = confValue ?: defaultValue
-                }
+            if (it.name == "hour" || it.name == "minute") {
+                env[it.name] = values[it.name] ?: getConfEnv(task.id, it.name) ?: format(it.default, env)
             }
         }
         return format(task.cron!!, null, env)
-    }
-
-    /**
-     * 环境变量修改后按新的 cron（hour/minute 变量）重算下次执行时间。
-     * 从当前时刻起找下一次匹配：今天还没到的时刻当天生效，今天已经过去的时刻才顺延到明天。
-     */
-    fun recalcNextShouldExecTime(task: Task) {
-        if (task.cron == null || task.cron == "basic") return
-        val realCron = getRealCron(task)
-        task.nextShouldExecTime = nextCronTime(realCron, TimeUtil.getCNDate()) ?: return
     }
 
     private fun getConfEnv(taskId: String, key: String): String? {

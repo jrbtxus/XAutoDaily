@@ -23,7 +23,6 @@ import androidx.compose.material.icons.materialIcon
 import androidx.compose.material.icons.materialPath
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,21 +36,48 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.text.isDigitsOnly
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.rememberNavController
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import me.teble.xposed.autodaily.hook.config.Config.accountConfig
 import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool
 import me.teble.xposed.autodaily.hook.utils.ToastUtil
-import me.teble.xposed.autodaily.task.model.Friend
-import me.teble.xposed.autodaily.task.model.GuildInfo
 import me.teble.xposed.autodaily.task.model.Task
 import me.teble.xposed.autodaily.task.model.TaskEnv
-import me.teble.xposed.autodaily.task.model.TroopInfo
 import me.teble.xposed.autodaily.task.util.ConfigUtil
 import me.teble.xposed.autodaily.task.util.EnvFormatUtil
 import me.teble.xposed.autodaily.task.util.TaskUtil
 import me.teble.xposed.autodaily.utils.LogUtil
-import kotlin.concurrent.thread
+import me.teble.xposed.autodaily.utils.TimeUtil
+
+private val targetNames = mapOf("friend" to "好友", "group" to "群组", "guild" to "频道")
+
+/** 空值表示尚未加载完，空列表表示已加载但没有可选对象。 */
+@Composable
+private fun rememberTargets(task: Task?, type: String): List<SelectionTarget>? {
+    var targets by remember(task, type) { mutableStateOf<List<SelectionTarget>?>(null) }
+    LaunchedEffect(task, type) {
+        if (task?.envs.orEmpty().none { it.type == type }) return@LaunchedEffect
+        targets = withContext(Dispatchers.IO) {
+            runCatching {
+                when (type) {
+                    "friend" -> FunctionPool.friendsManager.getFriends().orEmpty().map {
+                        SelectionTarget(it.uin, it.nike, it.remark)
+                    }
+                    "group" -> FunctionPool.troopManager.getTroopInfoList().orEmpty().map {
+                        SelectionTarget(it.uin, it.name)
+                    }
+                    "guild" -> FunctionPool.guildManager.getGuildInfoList().orEmpty().map {
+                        SelectionTarget(it.uin, it.name)
+                    }
+                    else -> emptyList()
+                }
+            }.onFailure { LogUtil.e(it, "获取${targetNames[type]}列表失败") }.getOrDefault(emptyList())
+        }
+    }
+    return targets
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -60,119 +86,40 @@ fun EditEnvLayout(
     groupId: String?,
     taskId: String?
 ) {
-    var envList by remember { mutableStateOf(emptyList<TaskEnv>()) }
-    var task by remember { mutableStateOf<Task?>(null) }
-    LaunchedEffect(task) {
-        val conf = ConfigUtil.loadSaveConf()
-        conf.taskGroups.forEach { taskGroup ->
-            if (taskGroup.id == groupId) {
-                taskGroup.tasks.forEach {
-                    if (it.id == taskId) {
-                        envList = (it.envs ?: emptyList()).filter { env -> env.isEditable }
-                        task = it
-                        return@LaunchedEffect
-                    }
-                }
-            }
-        }
-        if (envList.isEmpty()) {
-            ToastUtil.send("没有需要编辑的环境变量")
-        }
+    var task by remember(groupId, taskId) { mutableStateOf<Task?>(null) }
+    LaunchedEffect(groupId, taskId) {
+        task = ConfigUtil.loadSaveConf().taskGroups.firstOrNull { it.id == groupId }
+            ?.tasks?.firstOrNull { it.id == taskId }
+        if (task?.envs.orEmpty().none { it.isEditable }) ToastUtil.send("没有需要编辑的环境变量")
     }
-    val envMap = remember { HashMap<String, MutableState<String>>() }
-    var friends by remember { mutableStateOf(emptyList<Friend>()) }
-    var troops by remember { mutableStateOf(emptyList<TroopInfo>()) }
-    var guilds by remember { mutableStateOf(emptyList<GuildInfo>()) }
-    val friendFlag = remember { mutableStateOf(false) }
-    val groupFlag = remember { mutableStateOf(false) }
-    val guildFlag = remember { mutableStateOf(false) }
-    LaunchedEffect(envMap) {
-        envList.forEach { env ->
-            envMap[env.name] = mutableStateOf(
-                task!!.getVariable(env.name, EnvFormatUtil.format(env.default, HashMap()))
-            )
-            if (env.type == "friend") {
-                friendFlag.value = true
-            }
-            if (env.type == "group") {
-                groupFlag.value = true
-            }
-            if (env.type == "guild") {
-                guildFlag.value = true
-            }
-        }
+    // 表单和草稿同时随任务生成，不能在任务尚未加载时只初始化一次空表。
+    val currentTask = task
+    val envList = remember(currentTask) { currentTask?.envs.orEmpty().filter { it.isEditable } }
+    val defaults = remember(currentTask) {
+        envList.associate { it.name to EnvFormatUtil.format(it.default, HashMap()) }
     }
-    LaunchedEffect(friends) {
-        if (friendFlag.value) {
-            thread {
-                friends = runCatching {
-                    FunctionPool.friendsManager.getFriends()
-                }.onFailure {
-                    LogUtil.e(it, "获取好友列表失败")
-                }.getOrNull() ?: emptyList()
-                friendFlag.value = false
-            }
-        }
+    val envMap = remember(currentTask) {
+        defaults.mapValues { (name, value) -> mutableStateOf(requireNotNull(currentTask).getVariable(name, value)) }
     }
-    LaunchedEffect(troops) {
-        if (groupFlag.value) {
-            thread {
-                troops = runCatching {
-                    FunctionPool.troopManager.getTroopInfoList()
-                }.onFailure {
-                    LogUtil.e(it, "获取群组列表失败")
-                }.getOrNull() ?: emptyList()
-                groupFlag.value = false
-            }
-        }
-    }
-    LaunchedEffect(guildFlag) {
-        if (guildFlag.value) {
-            thread {
-                guilds = runCatching {
-                    FunctionPool.guildManager.getGuildInfoList()
-                }.onFailure {
-                    LogUtil.e(it, "获取频道列表失败")
-                }.getOrNull() ?: emptyList()
-                guildFlag.value = false
-            }
-        }
-    }
-    val showDialog = remember { mutableStateOf(false) }
-    val taskEnv = remember { mutableStateOf<TaskEnv?>(null) }
-    if (showDialog.value) {
-        when (taskEnv.value?.type) {
-            "friend" -> {
-                FriendsCheckDialog(
-                    friends = friends,
-                    uinListStr = envMap[taskEnv.value?.name]!!,
-                    onConfirm = {
-                        showDialog.value = false
-                    },
-                    onDismiss = { showDialog.value = false }
-                )
-            }
-            "group" -> {
-                TroopsCheckDialog(
-                    troops = troops,
-                    uinListStr = envMap[taskEnv.value?.name]!!,
-                    onConfirm = {
-                        showDialog.value = false
-                    },
-                    onDismiss = { showDialog.value = false }
-                )
-            }
-            "guild" -> {
-                GuildsCheckDialog(
-                    guilds = guilds,
-                    uinListStr = envMap[taskEnv.value?.name]!!,
-                    onConfirm = {
-                        showDialog.value = false
-                    },
-                    onDismiss = { showDialog.value = false }
-                )
-            }
-        }
+    val targets = mapOf(
+        "friend" to rememberTargets(currentTask, "friend"),
+        "group" to rememberTargets(currentTask, "group"),
+        "guild" to rememberTargets(currentTask, "guild")
+    )
+    var dialogEnv by remember(currentTask) { mutableStateOf<TaskEnv?>(null) }
+    dialogEnv?.let { env ->
+        val field = envMap.getValue(env.name)
+        TargetCheckDialog(
+            title = targetNames.getValue(env.type),
+            env = env,
+            targets = targets[env.type].orEmpty(),
+            initial = field.value,
+            onConfirm = {
+                field.value = it
+                dialogEnv = null
+            },
+            onDismiss = { dialogEnv = null }
+        )
     }
     ActivityView(title = "${taskId}-变量编辑") {
         Box(Modifier.fillMaxSize()) {
@@ -186,6 +133,8 @@ fun EditEnvLayout(
             ) {
                 envList.forEach { env ->
                     item {
+                        val input = envMap.getValue(env.name)
+                        val targetName = targetNames[env.type]
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -193,40 +142,12 @@ fun EditEnvLayout(
                                 .background(Color.White)
                                 .combinedClickable(
                                     onClick = {
-                                        taskEnv.value = env
-                                        when (env.type) {
-                                            "friend" -> {
-                                                if (!friendFlag.value && friends.isNotEmpty()) {
-                                                    showDialog.value = true
-                                                } else {
-                                                    if (friendFlag.value) {
-                                                        ToastUtil.send("好友列表正在获取中，请稍后重试")
-                                                    } else {
-                                                        ToastUtil.send("好友列表为空/获取好友列表失败")
-                                                    }
-                                                }
-                                            }
-                                            "group" -> {
-                                                if (!groupFlag.value && troops.isNotEmpty()) {
-                                                    showDialog.value = true
-                                                } else {
-                                                    if (groupFlag.value) {
-                                                        ToastUtil.send("群组列表正在获取中，请稍后重试")
-                                                    } else {
-                                                        ToastUtil.send("群组列表为空/获取群组列表失败")
-                                                    }
-                                                }
-                                            }
-                                            "guild" -> {
-                                                if (!guildFlag.value && guilds.isNotEmpty()) {
-                                                    showDialog.value = true
-                                                } else {
-                                                    if (guildFlag.value) {
-                                                        ToastUtil.send("频道列表正在获取中，请稍后重试")
-                                                    } else {
-                                                        ToastUtil.send("频道列表为空/获取频道列表失败")
-                                                    }
-                                                }
+                                        if (targetName != null) {
+                                            val options = targets[env.type]
+                                            when {
+                                                options == null -> ToastUtil.send("正在获取${targetName}列表，请稍后重试")
+                                                options.isEmpty() -> ToastUtil.send("${targetName}列表为空或获取失败")
+                                                else -> dialogEnv = env
                                             }
                                         }
                                     }
@@ -236,15 +157,7 @@ fun EditEnvLayout(
                             Text(
                                 text = buildString {
                                     append("变量：${env.name}")
-                                    if (env.type == "friend") {
-                                        append(" (点击打开好友列表)")
-                                    }
-                                    if (env.type == "group") {
-                                        append(" (点击打开群组列表)")
-                                    }
-                                    if (env.type == "guild") {
-                                        append(" (点击打开频道列表)")
-                                    }
+                                    if (targetName != null) append(" (点击打开${targetName}列表)")
                                 },
                                 fontSize = 18.sp,
                                 modifier = Modifier.padding(8.dp)
@@ -255,44 +168,10 @@ fun EditEnvLayout(
                                 color = Color(0xFFFF4A4A),
                                 modifier = Modifier.padding(horizontal = 8.dp)
                             )
-                            var limitErr by remember {
-                                mutableStateOf(false)
-                            }
+                            val limitErr = !env.withinLimit(input.value)
                             OutlinedTextField(
-                                value = envMap[env.name]!!.value,
-                                onValueChange = {
-                                    if (env.limit > 0) {
-                                        when (env.type) {
-                                            "string" -> {
-                                                limitErr = it.length > env.limit
-                                            }
-                                            "randString" -> {
-                                                var flag = false
-                                                it.split("|").forEach {
-                                                    if (it.length > env.limit) {
-                                                        flag = true
-                                                    }
-                                                }
-                                                limitErr = flag
-                                            }
-                                            "num" -> {
-                                                limitErr = if (it.isNotEmpty()) {
-                                                    if (it.isDigitsOnly()) {
-                                                        it.toInt() > env.limit
-                                                    } else true
-                                                } else {
-                                                    false
-                                                }
-                                            }
-                                            else -> {
-                                                limitErr = it.split(",").size > env.limit
-                                            }
-                                        }
-                                    }
-                                    if (!limitErr) {
-                                        envMap[env.name]?.value = it
-                                    }
-                                },
+                                value = input.value,
+                                onValueChange = { input.value = it },
                                 label = { Text(text = env.name) },
                                 modifier = Modifier
                                     .padding(horizontal = 10.dp)
@@ -302,7 +181,7 @@ fun EditEnvLayout(
                             )
                             if (limitErr && env.limit > 0) {
                                 Text(
-                                    text = "变量长度/大小/单段文字限制为${env.limit}",
+                                    text = "${env.name} 超出限制，请检查输入（上限 ${env.limit}）",
                                     color = Color(0xFFFF4A4A),
                                     fontSize = 14.sp,
                                     modifier = Modifier.padding(8.dp)
@@ -321,28 +200,17 @@ fun EditEnvLayout(
                 .clip(CircleShape)
                 .background(Color(0xFF409EFF))
                 .combinedClickable {
+                    if (currentTask == null) return@combinedClickable
                     try {
-                        envMap.entries.forEach {
-                            if (it.value.value.isNotEmpty()) {
-                                task?.setVariable(it.key, it.value.value)
-                            } else {
-                                task?.setVariable(it.key, null)
-                            }
-                        }
-                        task?.let {
-                            // 续火时间等 cron 变量修改后，按新 cron 立即重算下次执行时间：
-                            // 今天还没到的时刻当天生效，今天已过的时刻才顺延到明天
-                            TaskUtil.recalcNextShouldExecTime(it)
-                            // 当天已执行过时清掉当天进度，否则新时间到了会被当作“任务中断续跑”跳过
-                            if (it.cron != null && it.cron != "basic") {
-                                it.taskExecStatus = TaskStatus()
-                            }
-                            // 通知界面：任务数据已变更，「下次」显示需要重新读取
-                            ConfUnit.taskDataVersion.value++
-                        }
-                        ToastUtil.send("保存成功，下次触发：${task?.nextShouldExecTime ?: "未计算"}")
-                    } catch (e: Throwable) {
-                        ToastUtil.send("保存失败，详情查看日志")
+                        val config = accountConfig
+                        saveTaskEdit(
+                            currentTask, envMap.mapValues { it.value.value }, defaults, TimeUtil.getCNDate(),
+                            config::getString, config::putString
+                        ) { values -> TaskUtil.getRealCron(currentTask, values) }
+                        ConfUnit.taskDataVersion.value++
+                        ToastUtil.send("保存成功，计划到期：${currentTask.nextShouldExecTime ?: "未计算"}")
+                    } catch (e: Exception) {
+                        ToastUtil.send("保存失败，请检查时间和变量设置")
                         LogUtil.e(e, "保存变量失败：")
                     }
                 }

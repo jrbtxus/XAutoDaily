@@ -14,9 +14,10 @@ import androidx.compose.material.Surface
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.tooling.preview.Preview
@@ -25,52 +26,46 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import me.teble.xposed.autodaily.task.model.Friend
-import me.teble.xposed.autodaily.task.model.GuildInfo
-import me.teble.xposed.autodaily.task.model.TroopInfo
+import me.teble.xposed.autodaily.task.model.TaskEnv
 
 @Composable
-fun FriendsCheckDialog(
-    friends: List<Friend>,
-    uinListStr: MutableState<String>,
-    onConfirm: () -> Unit,
+internal fun TargetCheckDialog(
+    title: String,
+    env: TaskEnv,
+    targets: List<SelectionTarget>,
+    initial: String,
+    onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val keyword = remember { mutableStateOf<String?>(null) }
-    val friendUinSet = friends.map { it.uin }.toSet()
-    val uinSelectMap = remember {
-        mutableMapOf<String, MutableState<Boolean>>().apply {
-            val uinSet = uinListStr.value.split(",").toSet()
-            friendUinSet.forEach {
-                put(it, mutableStateOf(uinSet.contains(it)))
-            }
-        }
+    var keyword by remember { mutableStateOf("") }
+    var selected by remember(initial) {
+        mutableStateOf(initial.split(',').filter { it.isNotEmpty() }.toSet())
     }
-    Dialog(
-        onDismissRequest = onDismiss,
-    ) {
-        Surface(
-            shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colors.surface,
-        ) {
+    val visible = remember(targets, keyword) { targets.filter { it.matches(keyword) } }
+    val result = selected.joinToString(",")
+    val valid = env.withinLimit(result)
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colors.surface) {
             Column(modifier = Modifier.padding(16.dp)) {
-
-                // TITLE
                 Text(
-                    text = "好友列表(${friends.size})",
+                    text = "${title}列表(${targets.size})",
                     color = Color.Black,
                     fontSize = 23.sp,
                     modifier = Modifier.padding(8.dp)
                 )
                 OutlinedTextField(
-                    value = keyword.value ?: "",
-                    onValueChange = {
-                        if (it.isEmpty()) {
-                            keyword.value = null
-                        } else {
-                            keyword.value = it
-                        }
-                    },
+                    value = keyword,
+                    onValueChange = { keyword = it },
                     label = { Text(text = "关键词") }
+                )
+                Text(
+                    text = buildString {
+                        append("已选 ${selected.size} 项")
+                        if (env.limit > 0) append("，最多 ${env.limit} 项")
+                        if (keyword.isNotEmpty()) append("，全选和反选仅作用于搜索结果")
+                    },
+                    color = if (valid) MaterialTheme.colors.onSurface else MaterialTheme.colors.error,
+                    modifier = Modifier.padding(vertical = 8.dp)
                 )
                 LineSpacer()
                 LazyColumn(
@@ -79,274 +74,29 @@ fun FriendsCheckDialog(
                         .weight(weight = 1f, fill = false)
                         .padding(vertical = 16.dp)
                 ) {
-                    friends.forEach { friend ->
-                        val show = mutableStateOf(true)
-                        keyword.value?.let {
-                            show.value = friend.uin.contains(it)
-                                || friend.nike.lowercase().contains(it)
-                                || friend.remark?.lowercase()?.contains(it) ?: false
-                        }
-                        if (keyword.value == null) {
-                            show.value = true
-                        }
-                        if (show.value) {
-                            item {
-                                LineCheckBox(
-                                    title = friend.remark?.takeIf { it.isNotBlank() } ?: friend.nike,
-                                    desc = friend.uin,
-                                    checked = uinSelectMap[friend.uin]!!,
-                                    onChange = {
-                                        uinSelectMap[friend.uin]?.value = it
-                                    }
-                                )
-                            }
+                    visible.forEach { target ->
+                        item {
+                            val checked = target.uin in selected
+                            LineCheckBox(
+                                title = target.remark?.takeIf { it.isNotBlank() } ?: target.name,
+                                desc = target.uin,
+                                checked = remember(target.uin, checked) { mutableStateOf(checked) },
+                                onChange = {
+                                    selected = if (it) selected + target.uin else selected - target.uin
+                                }
+                            )
                         }
                     }
                 }
-
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = {
-                        uinSelectMap.forEach { (_, mutableState) ->
-                            mutableState.value = true
-                        }
-                    }) {
+                    TextButton(onClick = { selected = selectVisible(selected, visible, invert = false) }) {
                         Text(text = "全选")
                     }
-                    TextButton(onClick = {
-                        uinSelectMap.forEach { (_, mutableState) ->
-                            mutableState.value = !mutableState.value
-                        }
-                    }) {
+                    TextButton(onClick = { selected = selectVisible(selected, visible, invert = true) }) {
                         Text(text = "反选")
                     }
-                    TextButton(onClick = onDismiss) {
-                        Text(text = "取消")
-                    }
-                    TextButton(onClick = {
-                        uinListStr.value = uinSelectMap
-                            .filter { it.value.value }
-                            .map { it.key }
-                            .joinToString(",")
-                        onConfirm()
-                    }) {
-                        Text(text = "确定")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun TroopsCheckDialog(
-    troops: List<TroopInfo>,
-    uinListStr: MutableState<String>,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val keyword = remember { mutableStateOf<String?>(null) }
-    val groupUinSet = troops.map { it.uin }.toSet()
-    val uinSelectMap = remember {
-        mutableMapOf<String, MutableState<Boolean>>().apply {
-            val uinSet = uinListStr.value.split(",").toSet()
-            groupUinSet.forEach {
-                put(it, mutableStateOf(uinSet.contains(it)))
-            }
-        }
-    }
-    Dialog(
-        onDismissRequest = onDismiss,
-    ) {
-        Surface(
-            shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colors.surface,
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-
-                // TITLE
-                Text(
-                    text = "群组列表(${troops.size})",
-                    color = Color.Black,
-                    fontSize = 23.sp,
-                    modifier = Modifier.padding(8.dp)
-                )
-                OutlinedTextField(
-                    value = keyword.value ?: "",
-                    onValueChange = {
-                        if (it.isEmpty()) {
-                            keyword.value = null
-                        } else {
-                            keyword.value = it
-                        }
-                    },
-                    label = { Text(text = "关键词") }
-                )
-                LineSpacer()
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(weight = 1f, fill = false)
-                        .padding(vertical = 16.dp)
-                ) {
-                    troops.forEach { troop ->
-                        val show = mutableStateOf(true)
-                        keyword.value?.let {
-                            show.value = troop.uin.contains(it)
-                                || troop.name.lowercase().contains(it)
-                        }
-                        if (keyword.value == null) {
-                            show.value = true
-                        }
-                        if (show.value) {
-                            item {
-                                LineCheckBox(
-                                    title = troop.name,
-                                    desc = troop.uin,
-                                    checked = uinSelectMap[troop.uin]!!,
-                                    onChange = {
-                                        uinSelectMap[troop.uin]?.value = it
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = {
-                        uinSelectMap.forEach { (_, mutableState) ->
-                            mutableState.value = true
-                        }
-                    }) {
-                        Text(text = "全选")
-                    }
-                    TextButton(onClick = {
-                        uinSelectMap.forEach { (_, mutableState) ->
-                            mutableState.value = !mutableState.value
-                        }
-                    }) {
-                        Text(text = "反选")
-                    }
-                    TextButton(onClick = onDismiss) {
-                        Text(text = "取消")
-                    }
-                    TextButton(onClick = {
-                        uinListStr.value = uinSelectMap
-                            .filter { it.value.value }
-                            .map { it.key }
-                            .joinToString(",")
-                        onConfirm()
-                    }) {
-                        Text(text = "确定")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun GuildsCheckDialog(
-    guilds: List<GuildInfo>,
-    uinListStr: MutableState<String>,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit
-){
-    val keyword = remember { mutableStateOf<String?>(null) }
-    val guildUinSet = guilds.map { it.uin }.toSet()
-    val uinSelectMap = remember {
-        mutableMapOf<String, MutableState<Boolean>>().apply {
-            val uinSet = uinListStr.value.split(",").toSet()
-            guildUinSet.forEach {
-                put(it, mutableStateOf(uinSet.contains(it)))
-            }
-        }
-    }
-    Dialog(
-        onDismissRequest = onDismiss,
-    ) {
-        Surface(
-            shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colors.surface,
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-
-                // TITLE
-                Text(
-                    text = "频道列表(${guilds.size})",
-                    color = Color.Black,
-                    fontSize = 23.sp,
-                    modifier = Modifier.padding(8.dp)
-                )
-                OutlinedTextField(
-                    value = keyword.value ?: "",
-                    onValueChange = {
-                        if (it.isEmpty()) {
-                            keyword.value = null
-                        } else {
-                            keyword.value = it
-                        }
-                    },
-                    label = { Text(text = "关键词") }
-                )
-                LineSpacer()
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(weight = 1f, fill = false)
-                        .padding(vertical = 16.dp)
-                ) {
-                    guilds.forEach { guild ->
-                        val show = mutableStateOf(true)
-                        keyword.value?.let {
-                            show.value = guild.uin.contains(it)
-                                    || guild.name.lowercase().contains(it)
-                        }
-                        if (keyword.value == null) {
-                            show.value = true
-                        }
-                        if (show.value) {
-                            item {
-                                LineCheckBox(
-                                    title = guild.name,
-                                    desc = guild.uin,
-                                    checked = uinSelectMap[guild.uin]!!,
-                                    onChange = {
-                                        uinSelectMap[guild.uin]?.value = it
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = {
-                        uinSelectMap.forEach { (_, mutableState) ->
-                            mutableState.value = true
-                        }
-                    }) {
-                        Text(text = "全选")
-                    }
-                    TextButton(onClick = {
-                        uinSelectMap.forEach { (_, mutableState) ->
-                            mutableState.value = !mutableState.value
-                        }
-                    }) {
-                        Text(text = "反选")
-                    }
-                    TextButton(onClick = onDismiss) {
-                        Text(text = "取消")
-                    }
-                    TextButton(onClick = {
-                        uinListStr.value = uinSelectMap
-                            .filter { it.value.value }
-                            .map { it.key }
-                            .joinToString(",")
-                        onConfirm()
-                    }) {
-                        Text(text = "确定")
-                    }
+                    TextButton(onClick = onDismiss) { Text(text = "取消") }
+                    TextButton(enabled = valid, onClick = { onConfirm(result) }) { Text(text = "确定") }
                 }
             }
         }
