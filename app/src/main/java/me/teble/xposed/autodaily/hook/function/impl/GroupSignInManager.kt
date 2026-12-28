@@ -97,7 +97,7 @@ open class GroupSignInManager : BaseFunction(
         MethodHandleUtil.invokeSpecial<Unit>(mqqService, mHandlerResponse, fromServiceMsg.isSuccess, toServiceMsg, fromServiceMsg, null)
     }
 
-    private fun signIn(groupUin: String): Int {
+    private fun signIn(groupUin: String, requestSeq: Int) {
         val reqBody = oidb_0xeb7.ReqBody()
         val signWriteReq = oidb_0xeb7.StSignInWriteReq()
         signWriteReq.groupId.set(groupUin)
@@ -107,28 +107,30 @@ open class GroupSignInManager : BaseFunction(
 
         val toServiceMsg = OidbUtil.makeOIDBPkg(
             "OidbSvc.0xeb7", 0xeb7, 1, reqBody.toByteArray()).apply {
-            appSeq = troopClockInServlet.generateSeq()
+            appSeq = requestSeq
             extraData.putString("troopUin", groupUin)
             extraData.putString("memberUin", "$currentUin")
             extraData.putInt("signInScene", 0)
             extraData.putBoolean("isWrite", true)
         }
         sendReq(toServiceMsg)
-        return toServiceMsg.appSeq
     }
 
-    open fun syncSignIn(groupUin: String): Boolean {
+    /** true 已成功，false 已失败，null 表示回执无法确认。 */
+    open fun syncSignIn(groupUin: String): Boolean? {
         LogUtil.i("group signIn -> $groupUin")
-        val seq = signIn(groupUin)
-        val fromServiceMsg = troopClockInServlet.waitReceive(seq, 30_000) ?: run {
+        val fromServiceMsg = troopClockInServlet.withRequest { seq ->
+            signIn(groupUin, seq)
+            troopClockInServlet.waitReceive(seq, 30_000)
+        } ?: run {
             LogUtil.i("执行群签到 $groupUin 超时")
             throw TaskTimeoutException("执行群签到 $groupUin 超时")
         }
         val toServiceMsg = fromServiceMsg.attributes[FromServiceMsg::class.java.simpleName] as ToServiceMsg
         decodeResponse(toServiceMsg, fromServiceMsg)
-        val respBody = oidb_0xeb7.RspBody()
-        val parseOIDBPkg = OidbUtil.parseOIDBPkg(fromServiceMsg, fromServiceMsg.wupBuffer, respBody)
-        respBody.signInWriteRsp.ret.code
-        return parseOIDBPkg == 0
+        if (!fromServiceMsg.isSuccess || fromServiceMsg.resultCode != 1000) return false
+        return parseSignInReceipt(fromServiceMsg.wupBuffer).also {
+            if (it == null) LogUtil.w("群签到回执缺失或解析失败，无法确认执行结果")
+        }
     }
 }

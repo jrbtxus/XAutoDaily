@@ -1,6 +1,7 @@
 package me.teble.xposed.autodaily.utils
 
 import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool
+import me.teble.xposed.autodaily.hook.function.proxy.FunctionUnavailableException
 import me.teble.xposed.autodaily.hook.notification.XANotification
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.hook.utils.ToastUtil
@@ -71,7 +72,12 @@ object MsfProbe {
             return true
         }
 
-        val favoriteManager = FunctionPool.favoriteManager
+        val favoriteManager = try {
+            FunctionPool.favoriteManager
+        } catch (e: FunctionUnavailableException) {
+            LogUtil.e(e, "MSF 探活无法执行：点赞功能暂不可用")
+            return false
+        }
         if (!favoriteManager.isInit) {
             LogUtil.e(RuntimeException("FavoriteManager 初始化失败"), "MSF 探活无法执行")
             runCatching {

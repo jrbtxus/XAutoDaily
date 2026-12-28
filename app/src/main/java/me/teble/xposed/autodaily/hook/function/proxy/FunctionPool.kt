@@ -44,38 +44,32 @@ object FunctionPool {
         QZIntimateSpaceManager::class.java,
     )
 
-    private val functionMap by lazy {
-        val map = HashMap<Class<out BaseFunction>, BaseFunction>()
-        val strategy = AndroidClassLoadingStrategy.Wrapping(
-            hostContext.getDir(
-                "generated",
-                Context.MODE_PRIVATE
-            )
-        )
-        for (cls in functionArray) {
-            try {
-                if (Modifier.toString(cls.modifiers).contains("final")) {
-                    throw RuntimeException("修饰符错误")
-                }
-                map[cls] = ByteBuddy()
-                    .subclass(cls)
-                    .method(
-                        ElementMatchers.not(ElementMatchers.isDeclaredBy(Any::class.java))
-                            .and(ElementMatchers.not(ElementMatchers.isOverriddenFrom(BaseFunction::class.java)))
-                    )
-                    .intercept(MethodDelegation.to(FunctionProxy()))
-                    .make()
-                    .load(cls.classLoader, strategy)
-                    .loaded.newInstance()
-            } catch (e: Throwable) {
-                LogUtil.e(e, "FunctionPool 创建 ${cls.name} 代理失败")
-            }
-        }
-        map
+    private val strategy by lazy {
+        AndroidClassLoadingStrategy.Wrapping(hostContext.getDir("generated", Context.MODE_PRIVATE))
     }
 
-    @Suppress("UNCHECKED_CAST")
-    fun <T : BaseFunction> getFunction(functionClass: Class<T>) = functionMap[functionClass] as T
+    private val providers = functionArray.associateWith { cls ->
+        FunctionProvider(cls.name) {
+            check(!Modifier.isFinal(cls.modifiers)) { "代理目标不可继承" }
+            ByteBuddy()
+                .subclass(cls)
+                .method(
+                    ElementMatchers.not(ElementMatchers.isDeclaredBy(Any::class.java))
+                        .and(ElementMatchers.not(ElementMatchers.isOverriddenFrom(BaseFunction::class.java)))
+                )
+                .intercept(MethodDelegation.to(FunctionProxy()))
+                .make()
+                .load(cls.classLoader, strategy)
+                .loaded.newInstance()
+        }
+    }
+
+    fun <T : BaseFunction> getFunction(functionClass: Class<T>): T {
+        val provider = providers[functionClass]
+            ?: throw FunctionUnavailableException("功能 ${functionClass.name} 未注册")
+        return functionClass.cast(provider.get())
+            ?: throw FunctionUnavailableException("功能 ${functionClass.name} 未创建")
+    }
 
     /**
      * 预热功能管理器：触发 ByteBuddy 子类化 + 各管理器 init() 反射初始化。
@@ -86,14 +80,14 @@ object FunctionPool {
      * 循环里跳过，改为只预热当前 QQ 版本对应的那个。
      */
     fun preWarm() {
-        functionMap.values.forEach { function ->
-            if (function is NtSendMessageManager || function is SendMessageManager) {
+        functionArray.forEach { cls ->
+            if (cls == NtSendMessageManager::class.java || cls == SendMessageManager::class.java) {
                 return@forEach
             }
             try {
-                function.isInit
+                getFunction(cls).isInit
             } catch (e: Throwable) {
-                LogUtil.e(e, "preWarm ${function.TAG} 异常")
+                LogUtil.e(e, "预热 ${cls.name} 异常")
             }
         }
         // 只预热当前 QQ 版本对应的发送消息管理器（不影响其它版本的功能）

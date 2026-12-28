@@ -15,6 +15,7 @@ import me.teble.xposed.autodaily.hook.utils.QApplicationUtil.currentUin
 import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
 import me.teble.xposed.autodaily.task.model.VoterInfo
 import me.teble.xposed.autodaily.utils.LogUtil
+import me.teble.xposed.autodaily.utils.TaskGroupRunner
 import me.teble.xposed.autodaily.utils.TimeUtil
 import me.teble.xposed.autodaily.utils.fieldValue
 import me.teble.xposed.autodaily.utils.getFields
@@ -95,12 +96,12 @@ open class FavoriteManager : BaseFunction(
         MethodHandleUtil.invokeSpecial<Unit>(mqqService, mHandlerResponse, fromServiceMsg.isSuccess, toServiceMsg, fromServiceMsg, null)
     }
 
-    private fun favorite(targetUin: Long, count: Int = 20): Int {
+    private fun favorite(requestSeq: Int, targetUin: Long, count: Int) {
         val toServiceMsg: ToServiceMsg = ToServiceMsg(
             "mobileqq.service",
             "$currentUin", "VisitorSvc.ReqFavorite"
         ).apply {
-            appSeq = favoriteServlet.generateSeq()
+            appSeq = requestSeq
             timeout = 1000L
             extraData.putLong("selfUin", currentUin)
             extraData.putLong("targetUin", targetUin)
@@ -111,29 +112,32 @@ open class FavoriteManager : BaseFunction(
             extraData.putInt("from", 0)
         }
         sendReq(toServiceMsg)
-        return toServiceMsg.appSeq
     }
+
+    // 保留点赞的原有等待节奏，只收紧请求登记与清理的生命周期。
+    private fun waitResponse(send: (Int) -> Unit): FromServiceMsg? =
+        favoriteServlet.withRequest { seq ->
+            TaskGroupRunner.checkCancelled()
+            send(seq)
+            val startTime = System.currentTimeMillis()
+            while (System.currentTimeMillis() - startTime < 10_000) {
+                Thread.sleep(120)
+                val response = favoriteServlet.getReceiveAndRemove(seq) ?: continue
+                return@withRequest response
+            }
+            null
+        }
 
     open fun syncFavorite(targetUin: Long, count: Int = 20): Boolean {
         LogUtil.i("favorite -> $targetUin count: $count")
-        val seq = favorite(targetUin, count)
-        val startTime = System.currentTimeMillis()
-        while (System.currentTimeMillis() - startTime < 10_000) {
-            Thread.sleep(120)
-            val fromServiceMsg = favoriteServlet.getReceiveAndRemove(seq) ?: continue
-            return fromServiceMsg.isSuccess
-        }
+        waitResponse { favorite(it, targetUin, count) }?.let { return it.isSuccess }
         LogUtil.i("执行点赞 $targetUin count: $count 超时")
         throw TaskTimeoutException("执行点赞 $targetUin count: $count 超时")
     }
 
     open fun syncGetVoterList(page: Int, pageSize: Int): List<VoterInfo>? {
         LogUtil.i("正在获取点赞列表 page: $page, pageSize: $pageSize")
-        val seq = getVoterList(page, pageSize)
-        val startTime = System.currentTimeMillis()
-        while (System.currentTimeMillis() - startTime < 10_000) {
-            Thread.sleep(120)
-            val fromServiceMsg = favoriteServlet.getReceiveAndRemove(seq) ?: continue
+        waitResponse { getVoterList(it, page, pageSize) }?.let { fromServiceMsg ->
             val toServiceMsg = fromServiceMsg.attributes[FromServiceMsg::class.java.simpleName] as ToServiceMsg
             decodeResponse(toServiceMsg, fromServiceMsg)
             val v = fromServiceMsg.getAttribute("result")
@@ -180,12 +184,12 @@ open class FavoriteManager : BaseFunction(
         return mutableList
     }
 
-    private fun getVoterList(page: Int, pageSize: Int): Int {
+    private fun getVoterList(requestSeq: Int, page: Int, pageSize: Int) {
         val toServiceMsg = ToServiceMsg(
             "mobileqq.service",
             "$currentUin", "VisitorSvc.ReqGetVoterList"
         ).apply {
-            appSeq = favoriteServlet.generateSeq()
+            appSeq = requestSeq
             timeout = 10000L
             extraData.putLong("selfUin", currentUin)
             extraData.putLong("targetUin", currentUin)
@@ -193,7 +197,6 @@ open class FavoriteManager : BaseFunction(
             extraData.putInt("pageSize", pageSize)
         }
         sendReq(toServiceMsg)
-        return toServiceMsg.appSeq
     }
 
 }

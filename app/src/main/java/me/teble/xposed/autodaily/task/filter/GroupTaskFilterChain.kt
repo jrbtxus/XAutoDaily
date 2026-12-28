@@ -15,6 +15,7 @@ import me.teble.xposed.autodaily.ui.ConfUnit
 import me.teble.xposed.autodaily.ui.errInfo
 import me.teble.xposed.autodaily.ui.refreshErrors
 import me.teble.xposed.autodaily.utils.LogUtil
+import me.teble.xposed.autodaily.utils.TaskGroupRunner
 import me.teble.xposed.autodaily.utils.TimeUtil
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -50,6 +51,7 @@ class GroupTaskFilterChain(
         taskList: MutableList<Task>,
         env: MutableMap<String, Any>
     ) {
+        TaskGroupRunner.checkCancelled()
         if (pos < filters.size) {
             val filter = filters[pos++]
             LogUtil.d("当前filter -> ${filter.TAG}")
@@ -57,6 +59,7 @@ class GroupTaskFilterChain(
         } else {
             val reqType = ReqType.getType(taskGroup.type.split("|").first())
             for (task in taskList) {
+                TaskGroupRunner.checkCancelled()
                 if (task.refreshErrors(TimeUtil.getCNDate().formatDate()).isPaused) {
                     LogUtil.i("任务${task.id}执行错误次数超过3次，本次启动暂停执行")
                     continue
@@ -65,6 +68,8 @@ class GroupTaskFilterChain(
                     XANotification.setContent("正在执行任务${task.id}")
                     TaskUtil.execute(reqType, task, relayTaskMap, env)
                 } catch (e: Throwable) {
+                    if (e is InterruptedException) throw e
+                    TaskGroupRunner.checkCancelled()
                     when (e) {
                         is ConnectException,
                         is SocketException,

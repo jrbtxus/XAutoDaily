@@ -3,12 +3,10 @@ package me.teble.xposed.autodaily.utils
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Message
-import cn.hutool.core.thread.ThreadUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import me.teble.xposed.autodaily.hook.base.moduleLoadInit
 import me.teble.xposed.autodaily.hook.notification.XANotification
 import me.teble.xposed.autodaily.hook.utils.ToastUtil
@@ -22,17 +20,13 @@ import me.teble.xposed.autodaily.ui.ConfUnit
 import java.time.LocalDateTime
 import java.util.TimeZone
 import java.util.concurrent.CompletableFuture.runAsync
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
-import kotlin.concurrent.withLock
 
 object TaskExecutor {
 
     const val CORE_SERVICE_FLAG = "XAutoDaily:core_service_flag"
     const val CORE_SERVICE_TOAST_FLAG = "XAutoDaily:core_service_toast_flag"
 
-    private val lock = ReentrantLock()
     private val scope = CoroutineScope(Dispatchers.Default)
     const val EXEC_TASK = 1
     const val AUTO_EXEC = 2
@@ -40,7 +34,14 @@ object TaskExecutor {
     private val handlerThread by lazy {
         HandlerThread("CoreServiceHookThread").apply { start() }
     }
-    private val runtimeTasks = mutableSetOf<TaskGroup>()
+    private val runner = TaskGroupRunner<TaskGroup>(
+        id = { it.id },
+        isDue = { it.tasks.any(ConfigUtil::checkExecuteTask) },
+        onFailure = { LogUtil.e(it) }
+    ) { taskGroup ->
+        GroupTaskFilterChain.build(taskGroup)
+            .doFilter(mutableMapOf(), mutableListOf(), mutableMapOf())
+    }
 
     val handler = object : Handler(handlerThread.looper) {
         override fun handleMessage(msg: Message) {
@@ -79,63 +80,21 @@ object TaskExecutor {
     }
 
     private suspend fun executorTask(conf: TaskProperties) {
-        val executeTime = System.currentTimeMillis()
-        val needExecGroups = mutableListOf<TaskGroup>()
-        lock.withLock {
-            for (group in conf.taskGroups) {
-                for (task in group.tasks) {
-                    if (ConfigUtil.checkExecuteTask(task)) {
-                        if (!runtimeTasks.contains(group)) {
-                            needExecGroups.add(group)
-                        }
-                        break
-                    }
-                }
-            }
-        }
-        if (needExecGroups.isEmpty()) {
-            return
-        }
-        try {
+        val result = runner.run(conf.taskGroups, if (ConfUnit.usedThreadPool) 5 else 1) {
             XANotification.start()
-            runtimeTasks.addAll(needExecGroups)
-            var threadCount = 1
-            if (ConfUnit.usedThreadPool) {
-                threadCount = 5
-            }
-            val threadPool = ThreadUtil.newExecutor(threadCount, threadCount)
-            for (taskGroup in needExecGroups) {
-                threadPool.execute(
-                    thread(false) {
-                        try {
-                            GroupTaskFilterChain.build(taskGroup)
-                                .doFilter(mutableMapOf(), mutableListOf(), mutableMapOf())
-                        } catch (e: Exception) {
-                            LogUtil.e(e)
-                        }
-                    }
-                )
-            }
-            threadPool.shutdown()
-            while (!withContext(Dispatchers.IO) {
-                    threadPool.awaitTermination(1, TimeUnit.SECONDS)
-                }) {
-                if (System.currentTimeMillis() - executeTime > 20 * 60 * 1000) {
-                    // 关闭运行时间超过20分钟的任务
-                    threadPool.shutdownNow()
-                    break
-                }
-            }
+        }
+        val message = when (result) {
+            TaskGroupRunner.Result.EMPTY -> return
+            TaskGroupRunner.Result.COMPLETED -> "签到执行完毕"
+            TaskGroupRunner.Result.FAILED -> "签到执行出现异常"
+            TaskGroupRunner.Result.TIMED_OUT -> "签到执行超时，已请求停止"
+            TaskGroupRunner.Result.INTERRUPTED -> "签到执行已中断"
+        }
+        LogUtil.i(message)
+        try {
+            XANotification.setContent(message, onGoing = false, isTask = true)
+            delay(5000)
         } finally {
-            needExecGroups.forEach {
-                if (runtimeTasks.contains(it)) {
-                    runtimeTasks.remove(it)
-                }
-            }
-            XANotification.setContent("签到执行完毕", onGoing = false, isTask = true)
-            withContext(Dispatchers.IO) {
-                delay(5000)
-            }
             XANotification.stop()
         }
     }
